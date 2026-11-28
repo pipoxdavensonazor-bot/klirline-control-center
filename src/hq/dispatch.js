@@ -119,7 +119,7 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
   }
   if (method === "GET" && pathname === "/api/hq/missions") {
     const missions = await store.missionList();
-    const visible = missions.filter((mission) => canReadMission(mission, actorId, scopes));
+    const visible = missions.filter((mission) => canReadMission(mission, actorId, scopes, orgId));
     return { status: 200, body: { mode: "hq", missions: visible.map((mission) => presentMission(mission, actorId, clock, orgId)) } };
   }
   if (method === "POST" && pathname === "/api/hq/missions") {
@@ -141,7 +141,7 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
     if (!isMissionId(rawId)) return { status: 404, body: { error: "Mission introuvable" } };
     if (missionOne && method === "GET") {
       const mission = await store.missionGet(rawId);
-      if (!mission || !canReadMission(mission, actorId, scopes)) return { status: 404, body: { error: "Mission introuvable" } };
+      if (!mission || !canReadMission(mission, actorId, scopes, orgId)) return { status: 404, body: { error: "Mission introuvable" } };
       return { status: 200, body: { mode: "hq", mission: presentMission(mission, actorId, clock, orgId) } };
     }
     if (method !== "POST" || missionOne) return { status: 404, body: { error: "Introuvable" } };

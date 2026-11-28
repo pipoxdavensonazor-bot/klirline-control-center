@@ -88,6 +88,9 @@ jobs:
       - name: "hq-poll-fiche-reelle (B1 : fiche réelle HQ_MACHINE_IDENTITIES, poll Office, HTTP 127.0.0.1:8899)"
         run: node scripts/hq-poll-fiche-reelle.mjs
 
+      - name: "hq-missions-libres (E1 tâche par défaut, E2 lecture par le propriétaire, refus autre acteur ou autre org)"
+        run: node scripts/hq-missions-libres.mjs
+
       - name: "hq-compat-rollback (B3 : données du nouveau code relues par 45c701a, missions v2 bloquées)"
         run: node scripts/hq-compat-rollback.mjs
 

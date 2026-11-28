@@ -199,6 +199,14 @@ function campaignTasks() {
   return [cadre, liste, messages, controle];
 }
 
+// E1 : une mission libre (sans modèle) reçoit une tâche par défaut, propriétaire = celui de la mission,
+// titre dérivé de l'objectif. Sans tâche, une mission ne peut ni passer « prête », ni démarrer, ni
+// recevoir de livrable. Créée avec la mission (même insertion, donc même transaction auditée).
+export function defaultMissionTask(mission) {
+  const title = `Réaliser : ${String(mission.objective || mission.title || "").trim()}`.slice(0, 120);
+  return taskShell("mission", title, mission.ownerSlug, []);
+}
+
 export function createMission(input, actorId, options = {}) {
   rejectElevation(input);
   const now = clock(options).toISOString();
@@ -219,7 +227,7 @@ export function createMission(input, actorId, options = {}) {
   if (!rosterAgent(ownerSlug)) fail(400, "Agent inconnu.");
   const clientId = campaign ? "cli-atelier-nord" : input?.clientId || null;
   if (clientId && !visibleClient(actor, clientId, options.orgId)) fail(403, "Dossier client inaccessible.");
-  return {
+  const created = {
     id: `msn-${crypto.randomUUID()}`,
     template: campaign || synthese ? template : null,
     title: synthese ? "Synthèse KlirProspect — trois fiches fictives" : campaign ? "Campagne KlirProspect — cinq démonstrations" : objective.slice(0, 120),
@@ -253,6 +261,8 @@ export function createMission(input, actorId, options = {}) {
     createdAt: now,
     updatedAt: now,
   };
+  if (!campaign && !synthese) created.tasks = [defaultMissionTask(created)];
+  return created;
 }
 
 // T11 (lot 2) : un coût est un entier de cents sûr, fini et >= 0. Toute autre valeur (texte,
@@ -324,12 +334,19 @@ export function transitionMission(mission, input, options = {}) {
   }
   if (status === "ready") {
     if (!next.successCriterion) fail(400, "Le critère de succès manque.");
+    // E1 : mission libre créée avant la tâche par défaut (aucun modèle, aucune tâche) : une tâche
+    // par défaut est ajoutée ici, dans la même écriture auditée. Les missions à modèle restent refusées.
+    if (!next.tasks.length && !next.template) {
+      next.tasks = [defaultMissionTask(next)];
+      pushEvent(next, "task", actor, "Tâche par défaut ajoutée (mission libre sans tâche).", iso);
+    }
     if (!next.tasks.length) fail(400, "La mission n'a pas de tâche.");
   }
   if (status === "in_review" && openTasks(next).length) fail(409, "Des tâches restent ouvertes.");
   if (status === "done") {
     // T3 (banc phase 5) : la clôture d'une mission A3 est une décision humaine (spec v2 §5).
     if (options.human !== true) fail(403, "Une machine ne clôt pas une mission : décision humaine requise.");
+    if (actor === mission.ownerSlug) fail(403, "Le propriétaire ne clôt pas sa propre mission.");
     if (openTasks(next).length) fail(409, "Des tâches restent ouvertes.");
     const result = String(input?.result || "").trim();
     if (result.length < 8) fail(400, "Indiquez le résultat du dossier.");
@@ -513,6 +530,7 @@ export function decideMission(mission, input, options = {}) {
   // jamais, même si elle porte l'actorId du validateur.
   if (options.human !== true) fail(403, "Une machine ne valide pas une mission : décision humaine requise.");
   if (!actor || actor === mission.createdBy) fail(403, "L'auteur ne valide pas sa propre mission.");
+  if (actor === mission.ownerSlug) fail(403, "Le propriétaire ne valide pas sa propre mission.");
   if (actor !== mission.validatorId && !(actor === "ceo" && mission.createdBy !== "ceo")) {
     fail(403, "Ce rôle ne valide pas cette mission.");
   }
@@ -663,10 +681,16 @@ export function runMissionOperation(mission, commands, operation, input, options
   fail(400, "Opération inconnue.");
 }
 
-export function canReadMission(mission, actorId, scopes) {
+// E2 : lecteurs d'une mission : identités « review », créateur, validateur, et le propriétaire
+// (l'identité dont l'actorId est le slug de l'agent propriétaire). Le propriétaire ne lit que dans
+// sa propre organisation : orgId de la mission et de l'appelant définis et égaux. Lecture seulement :
+// aucun droit d'approuver, de clore ni d'élargir à un autre acteur.
+export function canReadMission(mission, actorId, scopes, orgId) {
   if (!mission) return false;
   if (Array.isArray(scopes) && scopes.includes("review")) return true;
-  return mission.createdBy === actorId || mission.validatorId === actorId;
+  if (mission.createdBy === actorId || mission.validatorId === actorId) return true;
+  const owner = String(mission.ownerSlug || "");
+  return Boolean(owner && actorId === owner && mission.orgId && orgId && mission.orgId === orgId);
 }
 
 export function presentMission(mission, actorId, now = new Date(), orgId) {
