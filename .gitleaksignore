@@ -8,3 +8,5 @@ bbb5a771e73e8c95624d8d6ef318c88a66fbe92c:knowledge/bureau-exploitation.md:generi
 efbb2e67b8e008578928d022f63a15cced1e9477:scripts/hq-regression-lot2.mjs:generic-api-key:296
 efbb2e67b8e008578928d022f63a15cced1e9477:scripts/hq-regression-lot2.mjs:generic-api-key:297
 efbb2e67b8e008578928d022f63a15cced1e9477:scripts/hq-regression-lot2.mjs:generic-api-key:298
+# B2 : clé d'idempotence FACTICE d'un test (hq-do-lot2 AT1, valeur « b2-creation-0001 »), pas un secret.
+1e9b647ddd1cffd0103c8e220f8a6701be4363ec:scripts/hq-do-lot2.mjs:generic-api-key:196
