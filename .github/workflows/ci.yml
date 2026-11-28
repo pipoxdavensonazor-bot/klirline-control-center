@@ -84,6 +84,9 @@ jobs:
       - name: hq-distributor-check (contrat du distributeur, simulation)
         run: node scripts/hq-distributor-check.mjs
 
+      - name: hq-poll-fiche-reelle (B1 : fiche réelle HQ_MACHINE_IDENTITIES, poll Office, HTTP 127.0.0.1:8899)
+        run: node scripts/hq-poll-fiche-reelle.mjs
+
       - name: wrangler deploy --dry-run (empaquetage, sans identifiants, ne publie rien)
         run: |
           node scripts/stage-assets.mjs
