@@ -33,8 +33,24 @@ Conséquences pratiques après un rollback :
 3. Le secret `HQ_MACHINE_IDENTITIES` reste en place : `45c701a` l'accepte.
 4. Rien d'autre n'est à restaurer ; aucune restauration de données (sauvegarde ou PITR) ne fait partie du rollback.
 
-## État après la fusion du 28 novembre 2026 (livraison 1 en production)
-- Tronc `cursor/klirline-control-center` : `35f4f7914fcb4abc64039ff1358d1b4648f11f18`.
-- Version active : **`8c5b3800-4672-4f53-838d-40a95fe0c4bd`** (déploiement `cbdcf8e8-9d01-498c-9559-27f153981813`, 100 %, 28 nov. 2026 20:28:32 UTC).
-- **Le point de retour arrière reste `b3183e14-4070-430f-850e-4dbb8026e9fc`** (code `45c701a` + fiche `HQ_MACHINE_IDENTITIES`). La commande de l'ordre exact ci-dessus est inchangée.
-- Un rollback laisse le tronc sur le nouveau code : le prochain commit sur le tronc redéploierait la livraison 1. Pour un retour durable : PR de revert **[AUTORISER]**.
+## État de la production au 28 novembre 2026 (livraison 1 en production)
+- Tronc `cursor/klirline-control-center` : `cd6b3d921c6141149bba9ab6a36bc3742d4161b0` (PR #16, correctif CI, après la PR #15 `35f4f7914fcb4abc64039ff1358d1b4648f11f18`).
+- **Version active : `ef3cc483-e50d-439a-8ee3-949d1baa66b0`** (déploiement `1da0b2d5-3f82-4cce-887c-2bbf4b546a8d`, 100 %, 28 nov. 2026 21:00:38 UTC), construite depuis `cd6b3d9`.
+
+| Rôle | Version | Code d'exécution | Quand l'utiliser |
+|---|---|---|---|
+| Production actuelle | `ef3cc483-e50d-439a-8ee3-949d1baa66b0` | tronc `cd6b3d9` | référence ; première version avec la livraison 1 complète (PR #16 incluse) |
+| **Retour minimal** | `8c5b3800-4672-4f53-838d-40a95fe0c4bd` (déploiement `cbdcf8e8-9d01-498c-9559-27f153981813`, 28 nov. 2026 20:28:32 UTC) | livraison 1 (PR #15, `35f4f79`) | revenir à la livraison 1 sans repasser par l'ancien code : audit, machines et approbations v2 conservés |
+| **Urgence** | `b3183e14-4070-430f-850e-4dbb8026e9fc` (déploiement `8d8478f0-dc3c-4f87-b9b3-4b92fb023a22`, 28 nov. 2026 14:38:37 UTC) | `45c701a` avec la fiche `HQ_MACHINE_IDENTITIES` | défaillance grave de la livraison 1 elle-même ; ordre exact ci-dessus |
+
+Précisions utiles :
+- Entre `35f4f79` (version `8c5b3800`) et `cd6b3d9` (version `ef3cc483`), la PR #16 ne touche **aucun fichier `src/`** : seulement `.github/workflows/ci.yml`, `.gitleaksignore`, ce document et des scripts. Le code exécuté est donc le même ; `8c5b3800` ne défait aucune régression d'exécution survenue après la PR #15. Il sert quand le défaut vient d'un changement de **tronc ultérieur** : après la fusion de la PR « missions libres » (tâche par défaut, lecture par le propriétaire), `8c5b3800` ou `ef3cc483` ramène l'exécution d'avant cette PR.
+- Le rollback d'une version Cloudflare vers `8c5b3800` ou `ef3cc483` est possible tant que `wrangler.jsonc` reste identique (aucun changement de cycle de vie du Durable Object) et que la version fait partie des 100 dernières.
+- Les données écrites par le code de la PR « missions libres » (une tâche `key: "mission"` dans une mission libre) sont lues sans erreur par `45c701a` (`hq-compat-rollback.mjs`, contrôle C1b : lecture et démarrage de cette tâche) ; sous `8c5b3800`/`ef3cc483` elles le sont aussi, ce sont des données ordinaires (la tâche par défaut est un objet de tâche existant, aucun changement de schéma).
+- Un rollback laisse le tronc sur le code le plus récent : le prochain commit sur le tronc redéploierait cette version. Pour un retour durable : PR de revert **[AUTORISER]**.
+
+## Note sur `verif-post-deploy.sh --apres-rollback` (et `--avant`)
+Le script est écrit pour le retour d'**urgence** : par défaut `BASELINE_VERSION` vaut `b3183e14-…`, et les modes `--avant` et `--apres-rollback` attendent la sonde `/api/hq/audit` en **404** (code `45c701a`) et la version active égale à `BASELINE_VERSION` à 100 %.
+- Après un rollback vers `b3183e14` : lancer `scripts/verif-post-deploy.sh --apres-rollback` tel quel. Attendu : GO.
+- Après un rollback vers `8c5b3800` ou `ef3cc483` (nouveau code) : lancer `BASELINE_VERSION=<version visée> scripts/verif-post-deploy.sh --apres-rollback`. La version active sera conforme, mais la sonde d'audit répond **403** (nouveau code, journal réservé aux humains) au lieu de **404** : le script signale alors **un FAIL attendu**, pas un NO-GO. Les autres contrôles (Access 302, santé 200, poll 200, routes) restent à lire normalement.
+- Même cas en `--avant` sur la production actuelle (`ef3cc483`) : version ≠ `b3183e14` et sonde 403, donc 2 FAIL attendus. Ne pas les lire comme une régression.
