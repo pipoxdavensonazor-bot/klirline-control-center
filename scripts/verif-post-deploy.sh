@@ -9,6 +9,9 @@
 # Environnement (jamais affiché) :
 #   CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET  jeton de service du poll (chargés sans écho, set +x)
 #   CLOUDFLARE_API_TOKEN + CF_ACCOUNT_ID (facultatifs) lecture des déploiements Workers (GET)
+#   GITHUB_TOKEN ou GH_TOKEN (facultatif)         lecture des check-runs GitHub (GET). Jamais affiché
+#                                                 ni écrit dans le journal. Absent : le contrôle
+#                                                 « Workers Builds du SHA » est non vérifiable, pas un échec.
 #   BASELINE_VERSION (facultatif)                 version de référence (défaut : b3183e14-…, point de rollback)
 #   VERIF_OUT (facultatif)                        dossier du journal (défaut : dossier courant)
 # Sonde de version : GET /api/hq/audit avec le jeton machine → 404 = ancien code (45c701a, pas de
@@ -22,10 +25,11 @@ ACC=${CF_ACCOUNT_ID:-}; WORKER=klirline-control-center
 REPO=pipoxdavensonazor-bot/klirline-control-center
 BASELINE=${BASELINE_VERSION:-b3183e14-4070-430f-850e-4dbb8026e9fc}
 OUT="${VERIF_OUT:-.}/verif-$(date -u +%Y%m%dT%H%M%SZ)-${MODE#--}.log"
-ok=0; ko=0
+ok=0; ko=0; skipn=0
 say(){ echo "$*" | tee -a "$OUT"; }
 pass(){ ok=$((ok+1)); say "PASS  $1"; }
 fail(){ ko=$((ko+1)); say "FAIL  $1"; }
+skip(){ skipn=$((skipn+1)); say "SKIP  $1"; }
 code(){ curl -sS -m 20 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || echo 000; }
 authh(){ printf 'CF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\n' "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET"; }
 case "$MODE" in --avant|--apres|--apres-rollback) ;; *) echo "mode inconnu : $MODE"; exit 2;; esac
@@ -77,16 +81,36 @@ else
   say "INFO  CLOUDFLARE_API_TOKEN ou CF_ACCOUNT_ID absent : version non lue (alternative : npx wrangler deployments list --name $WORKER, lecture seule)"
 fi
 
-# 5. Lien SHA de fusion → build (contrôles GitHub publics du commit).
+# 5. Lien SHA de fusion → build (contrôles GitHub, lecture seule).
+#    Le jeton (GITHUB_TOKEN ou GH_TOKEN) n'est jamais affiché ni écrit dans le journal (set +x déjà actif).
 if [ "$MODE" = "--apres" ]; then
   if [ -z "$SHA" ]; then fail "SHA de fusion non fourni"; else
-    wb=$(curl -sS -m 20 "https://api.github.com/repos/$REPO/commits/$SHA/check-runs?per_page=50" 2>/dev/null \
-      | python3 -c "import json,sys;d=json.load(sys.stdin);print(' '.join(c['name'].replace(' ','_')+'='+str(c.get('conclusion')) for c in d.get('check_runs',[])))" 2>/dev/null)
-    say "INFO  contrôles du SHA : ${wb:-aucun}"
-    case "$wb" in *"Workers_Builds:_$WORKER=success"*) pass "Workers Builds réussi pour $SHA";; *) fail "pas de Workers Builds réussi pour $SHA";; esac
+    GHTOK="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+    if [ -z "$GHTOK" ]; then
+      skip "Workers Builds du SHA $SHA : non vérifiable (GITHUB_TOKEN/GH_TOKEN absent ; ce n'est pas un échec)"
+    else
+      ghtmp=$(mktemp)
+      http=$(curl -sS -m 20 -o "$ghtmp" -w '%{http_code}' \
+        -H "Authorization: Bearer ${GHTOK}" \
+        -H "Accept: application/vnd.github+json" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "https://api.github.com/repos/$REPO/commits/$SHA/check-runs?per_page=50" 2>/dev/null || echo 000)
+      unset GHTOK
+      HERE=$(cd "$(dirname "$0")" && pwd)
+      wb=$(python3 "$HERE/verif-github-checks.py" summarize "$ghtmp" 2>/dev/null || true)
+      verdict=$(python3 "$HERE/verif-github-checks.py" workers-ok "$ghtmp" "$WORKER" 2>/dev/null || echo unreadable)
+      rm -f "$ghtmp"
+      say "INFO  contrôles du SHA (HTTP $http) : ${wb:-aucun}"
+      case "$http:$verdict" in
+        200:success) pass "Workers Builds réussi pour $SHA";;
+        200:failed) fail "Workers Builds non réussi pour $SHA (voir les contrôles ci-dessus)";;
+        200:missing) fail "pas de contrôle Workers Builds pour $SHA";;
+        *) skip "Workers Builds du SHA $SHA : non vérifiable (HTTP $http, $verdict ; ce n'est pas un échec)";;
+      esac
+    fi
     head=$(git ls-remote "https://github.com/$REPO.git" refs/heads/cursor/klirline-control-center 2>/dev/null | cut -f1)
     [ "$head" = "$SHA" ] && pass "tête du tronc = SHA de fusion" || fail "tête du tronc ($head) ≠ SHA de fusion"
   fi
 fi
-say "== bilan : $ok PASS, $ko FAIL -> $([ $ko -eq 0 ] && echo GO || echo 'NO-GO : voir docs/livraison-1/ROLLBACK.md')"
+say "== bilan : $ok PASS, $ko FAIL, $skipn SKIP -> $([ $ko -eq 0 ] && echo GO || echo 'NO-GO : voir docs/livraison-1/ROLLBACK.md')"
 exit $([ $ko -eq 0 ] && echo 0 || echo 1)

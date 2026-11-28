@@ -10,3 +10,9 @@ efbb2e67b8e008578928d022f63a15cced1e9477:scripts/hq-regression-lot2.mjs:generic-
 efbb2e67b8e008578928d022f63a15cced1e9477:scripts/hq-regression-lot2.mjs:generic-api-key:298
 # B2 : clé d'idempotence FACTICE d'un test (hq-do-lot2 AT1, valeur « b2-creation-0001 »), pas un secret.
 1e9b647ddd1cffd0103c8e220f8a6701be4363ec:scripts/hq-do-lot2.mjs:generic-api-key:196
+# Mêmes faux positifs après le rebase de la PR #15 sur le tronc (SHA des commits réécrits).
+# Les empreintes pré-rebase ci-dessus restent valides pour les branches non rebasées.
+4254c8036b6655ecd190c137f06edd4f089c8734:scripts/hq-do-lot2.mjs:generic-api-key:196
+bfa2287e91d54f500751994b9474b419e825e37e:scripts/hq-regression-lot2.mjs:generic-api-key:296
+bfa2287e91d54f500751994b9474b419e825e37e:scripts/hq-regression-lot2.mjs:generic-api-key:297
+bfa2287e91d54f500751994b9474b419e825e37e:scripts/hq-regression-lot2.mjs:generic-api-key:298

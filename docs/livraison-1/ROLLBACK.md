@@ -32,3 +32,9 @@ Conséquences pratiques après un rollback :
 2. Les commandes écrites par le nouveau code restent lisibles et l'ancien code continue de les traiter (C1, C4). Une commande sous bail au moment du rollback n'est pas couverte par un test dédié : la laisser expirer (30 min) ou la terminer avant le rollback si possible.
 3. Le secret `HQ_MACHINE_IDENTITIES` reste en place : `45c701a` l'accepte.
 4. Rien d'autre n'est à restaurer ; aucune restauration de données (sauvegarde ou PITR) ne fait partie du rollback.
+
+## État après la fusion du 28 novembre 2026 (livraison 1 en production)
+- Tronc `cursor/klirline-control-center` : `35f4f7914fcb4abc64039ff1358d1b4648f11f18`.
+- Version active : **`8c5b3800-4672-4f53-838d-40a95fe0c4bd`** (déploiement `cbdcf8e8-9d01-498c-9559-27f153981813`, 100 %, 28 nov. 2026 20:28:32 UTC).
+- **Le point de retour arrière reste `b3183e14-4070-430f-850e-4dbb8026e9fc`** (code `45c701a` + fiche `HQ_MACHINE_IDENTITIES`). La commande de l'ordre exact ci-dessus est inchangée.
+- Un rollback laisse le tronc sur le nouveau code : le prochain commit sur le tronc redéploierait la livraison 1. Pour un retour durable : PR de revert **[AUTORISER]**.
