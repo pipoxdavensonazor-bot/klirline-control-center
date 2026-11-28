@@ -10,6 +10,12 @@ export class CompanyState extends ProductionState {
     return this.fault;
   }
 
+  // B2 : panne du journal d'audit (l'ajout échoue, à l'intérieur de la transaction de l'écriture).
+  hqAuditAppend(entry) {
+    if (this.fault === "audit") throw new Error("Panne simulée du journal d'audit.");
+    return super.hqAuditAppend(entry);
+  }
+
   hqMissionReplace(mission) {
     if (this.fault === "mission-replace") throw new Error("Panne simulée après l'écriture de la commande.");
     return super.hqMissionReplace(mission);
@@ -36,7 +42,8 @@ export default {
         const op = { "/__backup/export": () => company.hqBackupExport(input.identity, input.reason, input.keys),
           "/__backup/restore": () => company.hqBackupRestore(input.identity, input.reason, input.bundle, input.keys),
           "/__pitr/bookmark": () => company.hqPitrBookmark(input.identity, input.reason, input.time),
-          "/__pitr/restore": () => company.hqPitrRestore(input.identity, input.reason, input.bookmark) }[url.pathname];
+          "/__pitr/restore": () => company.hqPitrRestore(input.identity, input.reason, input.bookmark),
+          "/__pitr/record": () => company.hqPitrRecord(input.identity, input.reason, input.bookmark, input.undo) }[url.pathname];
         return Response.json(await op());
       } catch (error) {
         return Response.json({ error: error.message }, { status: error.status || 500 });

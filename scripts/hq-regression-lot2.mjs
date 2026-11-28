@@ -341,6 +341,20 @@ test("J1", "Journal d'audit : chaque écriture (acceptée ou refusée) est trac�
   }
 });
 
+test("J3", "B2 (dépôt mémoire, même contrat que le Durable Object) : panne du journal → écriture annulée et erreur ; reprise aboutie avec une seule entrée", async () => {
+  const h = harness();
+  const c = await claimed(h, "Commande B2 mémoire");
+  const n0 = (await h.store.auditList(500)).length;
+  h.store.failAudit(true);
+  const broken = await h.call("PATCH", `/api/hq/commands/${c.id}`, { status: "done", proof: "Preuve B2.", attemptId: c.attemptId, claimToken: c.claimToken }, A);
+  const refused = await h.call("POST", "/api/hq/command", { text: "x" }, { actor: "agent-x", scopes: [] });
+  h.store.failAudit(false);
+  assert(broken.status >= 500 && refused.status === 503, `réponses pendant la panne : ${broken.status} ${refused.status}`);
+  assert((await h.store.get(c.id)).status === "dispatched" && (await h.store.auditList(500)).length === n0, "écriture ou entrée faite malgré la panne");
+  const ok = await h.call("PATCH", `/api/hq/commands/${c.id}`, { status: "done", proof: "Preuve B2.", attemptId: c.attemptId, claimToken: c.claimToken }, A);
+  assert(ok.status === 200 && ok.body.outcome === "completed" && (await h.store.auditList(500)).length === n0 + 1, `reprise : ${ok.status} ${ok.body.outcome}`);
+});
+
 test("I2", "L'exemple config/hq-machines.example.json passe le contrôle avant déploiement une fois ses Client ID (factices) remplis : aucune machine « coo »", async () => {
   const fs = await import("node:fs");
   const { checkIdentityConfig } = await import("../src/hq/identity-check.js");
