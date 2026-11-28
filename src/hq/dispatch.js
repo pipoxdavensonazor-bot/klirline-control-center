@@ -3,7 +3,7 @@ import { CONNECTIONS } from "./connections.js";
 import { visibleClient, visibleClients } from "./clients.js";
 import { canReadMission, createMission, isMissionId, presentMission } from "./missions.js";
 import { rosterView } from "./roster.js";
-import { auditEntry } from "./audit.js";
+import { auditBase, auditFinish } from "./audit.js";
 import { SKILL_REGISTRY } from "./skills.js";
 
 function present(command) {
@@ -35,9 +35,37 @@ function writes(scopes) {
 
 const NO_SCOPE = { status: 403, body: { error: "Cette identité n'a pas ce droit." } };
 
-// Lot 2 : chaque écriture (y compris refusée) ajoute une entrée au journal d'audit du dépôt.
-// Écrite après l'opération, hors de sa transaction : une panne entre les deux peut perdre une
-// entrée, jamais en inventer une. Lecture : humains seulement ; aucune route d'écriture.
+// Lot 2 + B2 (revue PR #15) : chaque requête d'écriture (acceptée ou refusée) laisse une entrée au
+// journal d'audit du dépôt. Écriture et entrée sont ATOMIQUES : le dépôt reçoit auditBase et ajoute
+// l'entrée dans la même transaction que l'écriture (Durable Object : ctx.storage.transactionSync).
+// Si le journal échoue, l'écriture est annulée et la requête répond une erreur, sans effet. Une
+// requête refusée avant toute écriture (403, 404, 400…) est journalisée seule ; si ce journal échoue,
+// la réponse est 503 et rien n'a été écrit. Le balayage des baux (T13, sur lecture) journalise
+// chaque expiration dans sa propre transaction. Lecture du journal : humains seulement.
+// Méthode d'écriture du dépôt → nombre d'arguments métier ; auditBase est toujours passé en dernier.
+const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, missionInsert: 1, missionOperate: 5 };
+
+function auditingStore(store, base, sweepBase, state) {
+  const tracked = { ...store };
+  for (const [name, arity] of Object.entries(WRITE_METHODS)) {
+    if (typeof store[name] !== "function") continue;
+    tracked[name] = async (...args) => {
+      const padded = Array.from({ length: arity }, (_, index) => args[index]);
+      const value = await store[name](...padded, base);
+      if (base) state.audited = true;
+      return value;
+    };
+  }
+  if (typeof store.sweep === "function") tracked.sweep = (now) => store.sweep(now, sweepBase);
+  return tracked;
+}
+
+function auditUnavailable() {
+  const error = new Error("Journal d'audit indisponible : rien n'a été écrit.");
+  error.status = 503;
+  return error;
+}
+
 export async function dispatchHq(store, request) {
   const clock = request.now instanceof Date ? request.now : new Date();
   if (request.pathname === "/api/hq/audit" || request.pathname.startsWith("/api/hq/audit/")) {
@@ -46,15 +74,27 @@ export async function dispatchHq(store, request) {
     const limit = Math.min(500, Math.max(1, Number.parseInt(request.searchParams?.get?.("limit") || "100", 10) || 100));
     return { status: 200, body: { mode: "hq", audit: store.auditList ? await store.auditList(limit) : [] } };
   }
+  const journaled = typeof store.auditAppend === "function";
+  const base = journaled && request.method !== "GET" ? auditBase({ ...request, clock }) : null;
+  const sweepBase = journaled ? auditBase({ clock, orgId: request.orgId, actorId: "system:sweep", scopes: null, human: false, body: null, action: "SYSTEM lease.expired" }) : null;
+  const state = { audited: false };
   let result;
   try {
-    result = await dispatchCore(store, request);
+    result = await dispatchCore(auditingStore(store, base, sweepBase, state), request);
   } catch (error) {
-    result = { status: error.status || 500, body: { error: error.message } };
-    if (request.method !== "GET" && store.auditAppend) await store.auditAppend(auditEntry({ ...request, clock, result }));
+    // Écriture annulée (ou jamais faite) : on tente de tracer l'échec, sans masquer l'erreur d'origine.
+    if (base && !state.audited) {
+      try { await store.auditAppend(auditFinish(base, { status: error.status || 500, body: { error: error.message } })); } catch { /* journal indisponible : rien n'a été écrit */ }
+    }
     throw error;
   }
-  if (request.method !== "GET" && store.auditAppend) await store.auditAppend(auditEntry({ ...request, clock, result }));
+  if (base && !state.audited) {
+    try {
+      await store.auditAppend(auditFinish(base, result));
+    } catch {
+      throw auditUnavailable();
+    }
+  }
   return result;
 }
 

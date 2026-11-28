@@ -2,7 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { accessSettings, assertServiceRoute, identityFromAccess, verifyAccessJwt } from "./access.js";
 import { decide, execute, issueCommand, logCall } from "./engine.js";
 import { BACKUP_TABLES, authorizeBackup, openBackup, sealBackup } from "./hq/backup.js";
-import { decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease } from "./hq/commands.js";
+import { decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
+import { auditFinish } from "./hq/audit.js";
 import { accessScopes, resolveServiceMachine } from "./hq/machine-auth.js";
 import { dispatchHq } from "./hq/dispatch.js";
 import { runMissionOperation } from "./hq/missions.js";
@@ -130,6 +131,18 @@ export class CompanyState extends DurableObject {
     this.ctx.storage.sql.exec(HQ_AUDIT_INSERT, entry.at, JSON.stringify(entry));
   }
 
+  // B2 (revue PR #15) : écriture et entrée d'audit dans UNE transaction SQLite. Si l'ajout au journal
+  // échoue, transactionSync annule l'écriture et l'erreur remonte : aucune réponse de succès sans
+  // trace, aucune écriture sans trace. Sans auditBase (appel interne), l'écriture reste nue.
+  hqAudited(audit, run, summarize) {
+    if (!audit) return run();
+    return this.ctx.storage.transactionSync(() => {
+      const value = run();
+      this.hqAuditAppend(auditFinish(audit, summarize(value)));
+      return value;
+    });
+  }
+
   // Lot 2 (B1/B2) : sauvegarde et restauration. Méthodes NON routées (aucune route HTTP) :
   // appelables seulement par du code d'exploitation, pour un humain ceo avec justification.
   async hqBackupExport(identity, reason, keys) {
@@ -190,6 +203,24 @@ export class CompanyState extends DurableObject {
     return { undo };
   }
 
+  // B2 : la restauration PITR ramène toute la base au signet, journal d'audit compris : l'entrée
+  // « pitr.restore » écrite avant la restauration disparaît avec elle (aucune transaction ne peut
+  // survivre à un retour arrière de la base). Réconciliation durable : après le redémarrage de
+  // l'objet, l'humain ceo appelle hqPitrRecord avec le signet et le signet d'annulation renvoyé par
+  // hqPitrRestore ; l'entrée « pitr.restored » est alors écrite dans la base restaurée. PITR reste non
+  // routé et non activé (docs/livraison-1/ROLLBACK.md).
+  hqPitrRecord(identity, reason, bookmark, undo) {
+    const auth = authorizeBackup(identity, reason);
+    if (typeof bookmark !== "string" || !bookmark || typeof undo !== "string" || !undo) {
+      const error = new Error("Signet et signet d'annulation requis.");
+      error.status = 400;
+      throw error;
+    }
+    const at = new Date().toISOString();
+    this.hqAuditAppend({ at, actorId: auth.actorId, orgId: auth.orgId, action: "pitr.restored", authorization: { human: true, override: auth.reason }, result: { status: 200 }, contentHash: null, bookmark: bookmark.slice(0, 200), undoBookmark: undo.slice(0, 200) });
+    return { recorded: true, at };
+  }
+
   hqAuditList(limit = 100) {
     return this.ctx.storage.sql.exec(HQ_AUDIT_SELECT, limit).toArray().map((row) => ({ seq: Number(row.seq), ...JSON.parse(row.body) }));
   }
@@ -205,7 +236,11 @@ export class CompanyState extends DurableObject {
     return JSON.parse(rows[0].body);
   }
 
-  hqInsert(command) {
+  hqInsert(command, audit) {
+    return this.hqAudited(audit, () => this.hqInsertRow(command), (inserted) => ({ status: 201, body: { command: inserted } }));
+  }
+
+  hqInsertRow(command) {
     this.ctx.storage.sql.exec(
       HQ_INSERT,
       command.id,
@@ -221,15 +256,21 @@ export class CompanyState extends DurableObject {
   // T5 : clé d'idempotence lue dans le JSON existant (aucune nouvelle table ni colonne). Lecture et
   // insertion dans le même appel synchrone du Durable Object : deux POST simultanés ne créent qu'une
   // commande.
-  hqInsertIdempotent(command) {
-    const rows = this.ctx.storage.sql.exec(
-      "SELECT body FROM hq_command WHERE json_extract(body, '$.idempotencyKey') = ? AND json_extract(body, '$.createdBy') = ? LIMIT 1",
-      command.idempotencyKey,
-      command.createdBy,
-    ).toArray();
-    if (rows.length) return { created: false, command: JSON.parse(rows[0].body) };
-    this.hqInsert(command);
-    return { created: true, command };
+  hqInsertIdempotent(command, audit) {
+    return this.hqAudited(audit, () => {
+      const rows = this.ctx.storage.sql.exec(
+        "SELECT body FROM hq_command WHERE json_extract(body, '$.idempotencyKey') = ? AND json_extract(body, '$.createdBy') = ? LIMIT 1",
+        command.idempotencyKey,
+        command.createdBy,
+      ).toArray();
+      if (rows.length) return { created: false, command: JSON.parse(rows[0].body) };
+      this.hqInsertRow(command);
+      return { created: true, command };
+    }, (stored) => {
+      if (stored.created) return { status: 201, body: { outcome: "created", command: stored.command } };
+      if (sameIdempotentCommand(stored.command, command)) return { status: 200, body: { outcome: "duplicate", command: stored.command } };
+      return { status: 409, body: { outcome: "conflict", error: "Cette clé d'idempotence a déjà servi pour une autre commande." } };
+    });
   }
 
   hqReplace(command) {
@@ -249,33 +290,44 @@ export class CompanyState extends DurableObject {
     return { status: decision.http, body: decision.body };
   }
 
-  hqClaim(id, options) {
-    return this.hqApply(id, decideClaim(this.hqGet(id), options));
+  // Lecture, décision et écriture de la commande + entrée d'audit : une seule transaction.
+  hqDecide(id, decide, audit) {
+    return this.hqAudited(audit, () => this.hqApply(id, decide(this.hqGet(id))), (response) => response);
+  }
+
+  hqClaim(id, options, audit) {
+    return this.hqDecide(id, (command) => decideClaim(command, options), audit);
   }
 
   // T13 (lot 2) : balayage des baux expirés, synchrone et transactionnel (lecture + écriture).
-  hqSweep(now) {
+  // B2 : chaque expiration est journalisée dans la même transaction (échec du journal = rien n'expire).
+  hqSweep(now, audit) {
     return this.ctx.storage.transactionSync(() => {
       const rows = this.ctx.storage.sql.exec("SELECT body FROM hq_command WHERE status IN ('dispatched', 'running')").toArray();
       let count = 0;
       for (const row of rows) {
-        const next = expireLease(JSON.parse(row.body), { now });
-        if (next) { this.hqReplace(next); count += 1; }
+        const previous = JSON.parse(row.body);
+        const next = expireLease(previous, { now });
+        if (next) {
+          this.hqReplace(next);
+          if (audit) this.hqAuditAppend(auditFinish(audit, { status: 200, body: { outcome: `lease-expired:${previous.status}->${next.status}`, command: next } }));
+          count += 1;
+        }
       }
       return count;
     });
   }
 
-  hqHeartbeat(id, input, options) {
-    return this.hqApply(id, decideHeartbeat(this.hqGet(id), input, options));
+  hqHeartbeat(id, input, options, audit) {
+    return this.hqDecide(id, (command) => decideHeartbeat(command, input, options), audit);
   }
 
-  hqInterrupt(id, options) {
-    return this.hqApply(id, decideInterrupt(this.hqGet(id), options));
+  hqInterrupt(id, options, audit) {
+    return this.hqDecide(id, (command) => decideInterrupt(command, options), audit);
   }
 
-  hqComplete(id, input, options) {
-    return this.hqApply(id, decideCompletion(this.hqGet(id), input, options));
+  hqComplete(id, input, options, audit) {
+    return this.hqDecide(id, (command) => decideCompletion(command, input, options), audit);
   }
 
   hqMissionList() {
@@ -288,9 +340,11 @@ export class CompanyState extends DurableObject {
     return JSON.parse(rows[0].body);
   }
 
-  hqMissionInsert(mission) {
-    this.ctx.storage.sql.exec(HQ_MISSION_INSERT, mission.id, mission.status, mission.ownerSlug, mission.createdAt, JSON.stringify(mission));
-    return mission;
+  hqMissionInsert(mission, audit) {
+    return this.hqAudited(audit, () => {
+      this.ctx.storage.sql.exec(HQ_MISSION_INSERT, mission.id, mission.status, mission.ownerSlug, mission.createdAt, JSON.stringify(mission));
+      return mission;
+    }, (inserted) => ({ status: 201, body: { mission: inserted } }));
   }
 
   hqMissionReplace(mission) {
@@ -309,14 +363,21 @@ export class CompanyState extends DurableObject {
   // Lot 2 (cohérence) : lecture, décision et écritures mission + commande dans une seule
   // transaction SQLite. Une panne entre deux écritures annule tout (avant : la commande restait
   // écrite sans la mission, p. ex. commande orpheline ou commande done sans livrable).
-  hqMissionOperate(id, operation, input, actorId, options = {}) {
+  // B2 : l'entrée d'audit est ajoutée dans la même transaction que mission + commande.
+  hqMissionOperate(id, operation, input, actorId, options = {}, audit = null) {
     try {
       const result = this.ctx.storage.transactionSync(() => {
         const mission = this.hqMissionGet(id);
         const decided = runMissionOperation(mission, this.hqMissionCommands(mission), operation, input || {}, { ...options, actorId });
-        if (decided.insertCommand) this.hqInsert(decided.command);
+        if (decided.insertCommand) this.hqInsertRow(decided.command);
         else if (decided.replaceCommand && decided.command) this.hqReplace(decided.command);
         if (decided.changed && decided.mission) this.hqMissionReplace(decided.mission);
+        if (audit) {
+          this.hqAuditAppend(auditFinish(audit, {
+            status: decided.httpStatus || 200,
+            body: { mission: decided.mission || mission, reason: decided.reason, error: decided.error, attemptId: decided.attemptId },
+          }));
+        }
         return decided;
       });
       return { ok: true, result };
@@ -393,21 +454,21 @@ export function hqDurableStore(company) {
   return {
     auditAppend: (entry) => company.hqAuditAppend(entry),
     auditList: (limit) => company.hqAuditList(limit),
-    sweep: (now) => company.hqSweep(now instanceof Date ? now.toISOString() : now),
+    sweep: (now, audit) => company.hqSweep(now instanceof Date ? now.toISOString() : now, audit || null),
     list: (filter) => company.hqList(filter),
     get: (id) => company.hqGet(id),
-    insert: (command) => company.hqInsert(command),
-    insertIdempotent: (command) => company.hqInsertIdempotent(command),
+    insert: (command, audit) => company.hqInsert(command, audit || null),
+    insertIdempotent: (command, audit) => company.hqInsertIdempotent(command, audit || null),
     replace: (command) => company.hqReplace(command),
-    claim: (id, options) => company.hqClaim(id, options),
-    heartbeat: (id, input, options) => company.hqHeartbeat(id, input, options),
-    interrupt: (id, options) => company.hqInterrupt(id, options),
-    complete: (id, input, options) => company.hqComplete(id, input, options),
+    claim: (id, options, audit) => company.hqClaim(id, options, audit || null),
+    heartbeat: (id, input, options, audit) => company.hqHeartbeat(id, input, options, audit || null),
+    interrupt: (id, options, audit) => company.hqInterrupt(id, options, audit || null),
+    complete: (id, input, options, audit) => company.hqComplete(id, input, options, audit || null),
     missionList: () => company.hqMissionList(),
     missionGet: (id) => company.hqMissionGet(id),
-    missionInsert: (mission) => company.hqMissionInsert(mission),
-    missionOperate: async (id, operation, input, actorId, options) => {
-      const stored = await company.hqMissionOperate(id, operation, input, actorId, options || {});
+    missionInsert: (mission, audit) => company.hqMissionInsert(mission, audit || null),
+    missionOperate: async (id, operation, input, actorId, options, audit) => {
+      const stored = await company.hqMissionOperate(id, operation, input, actorId, options || {}, audit || null);
       if (!stored?.ok) {
         const error = new Error(stored?.error || "Erreur");
         error.status = stored?.status || 500;
