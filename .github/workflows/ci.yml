@@ -26,7 +26,7 @@ jobs:
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
-      - name: Checkout (historique complet : hq-compat-rollback extrait 45c701a)
+      - name: "Checkout (historique complet : hq-compat-rollback extrait 45c701a)"
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
@@ -85,10 +85,10 @@ jobs:
       - name: hq-distributor-check (contrat du distributeur, simulation)
         run: node scripts/hq-distributor-check.mjs
 
-      - name: hq-poll-fiche-reelle (B1 : fiche réelle HQ_MACHINE_IDENTITIES, poll Office, HTTP 127.0.0.1:8899)
+      - name: "hq-poll-fiche-reelle (B1 : fiche réelle HQ_MACHINE_IDENTITIES, poll Office, HTTP 127.0.0.1:8899)"
         run: node scripts/hq-poll-fiche-reelle.mjs
 
-      - name: hq-compat-rollback (B3 : données du nouveau code relues par 45c701a, missions v2 bloquées)
+      - name: "hq-compat-rollback (B3 : données du nouveau code relues par 45c701a, missions v2 bloquées)"
         run: node scripts/hq-compat-rollback.mjs
 
       - name: wrangler deploy --dry-run (empaquetage, sans identifiants, ne publie rien)
