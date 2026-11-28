@@ -1,0 +1,9 @@
+[
+  {
+    "id": "poll-office",
+    "accessClientId": "<CLIENT_ID_DU_POLL>",
+    "actorId": "office-poll",
+    "orgId": "klirline",
+    "scopes": ["work"]
+  }
+]
