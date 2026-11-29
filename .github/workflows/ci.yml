@@ -99,6 +99,9 @@ jobs:
           node scripts/stage-assets.mjs
           npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/dry-run"
 
+      - name: "verif-post-deploy-test (INF-PR17-05 : EXPECTED-403/404, FAIL bloquant, faux serveur local)"
+        run: bash scripts/verif-post-deploy-test.sh
+
       - name: verif-github-checks-test (parseur check-runs, sans réseau)
         run: bash scripts/verif-github-checks-test.sh
 
