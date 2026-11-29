@@ -106,7 +106,11 @@ test("E1", "Une tâche dont la commande sort de la fenêtre de 200 reste livrabl
   const dl = await call("POST", `/api/hq/missions/${mid}/deliverables`, { taskId: tid, attemptId: st.payload.attemptId, claimToken: st.payload.claimToken, body: "Livrable après 205 commandes." }, { now: "2026-11-23T10:20:00.000Z" });
   assert(dl.status === 200 && dl.payload.mission.deliverables.length === 1, `livrable ${dl.status} ${dl.payload.error || ""}`);
   const forged = await call("POST", `/api/hq/missions/${mid}/deliverables`, { taskId: tid, body: "Révision sans jeton." }, { actor: "agent-b", now: "2026-11-23T10:21:00.000Z" });
-  assert(forged.status === 409, `révision sans jeton hors fenêtre ${forged.status}`);
+  // SEC-PR17-01 : agent-b ne lit pas la mission → 404 uniforme (avant : 409). Le contrôle du jeton
+  // reste prouvé par le créateur sans jeton (lecteur) : 409.
+  assert(forged.status === 404, `révision sans jeton hors fenêtre (non-lecteur) ${forged.status}`);
+  const forgedReader = await call("POST", `/api/hq/missions/${mid}/deliverables`, { taskId: tid, body: "Révision sans jeton." }, { now: "2026-11-23T10:21:30.000Z" });
+  assert(forgedReader.status === 409, `révision sans jeton hors fenêtre (lecteur) ${forgedReader.status}`);
 });
 
 let failed = 0;

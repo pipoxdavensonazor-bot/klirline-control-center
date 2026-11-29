@@ -385,7 +385,10 @@ export function startMissionTask(mission, commands, taskId, options = {}) {
   let command = existing;
   let insertCommand = false;
   if (!command || ["done", "failed", "cancelled", "blocked"].includes(command.status)) {
-    command = buildHqCommand({ text: source.title, ownerSlug: source.ownerSlug, priority: mission.priority === "haute" ? "haute" : "normale" }, options.actorId, { now });
+    // SEC-PR17-01 : la tâche par défaut porte l'objectif de la mission dans son titre ; la commande,
+    // visible de toute identité de l'organisation (GET /api/hq/commands, roster), reçoit un libellé neutre.
+    const text = source.key === "mission" ? `Tâche par défaut de la mission ${mission.id}` : source.title;
+    command = buildHqCommand({ text, ownerSlug: source.ownerSlug, priority: mission.priority === "haute" ? "haute" : "normale" }, options.actorId, { now });
     command.missionId = mission.id;
     command.taskId = source.id;
     insertCommand = true;
@@ -655,6 +658,9 @@ function draftInput(draft) {
 }
 
 export function runMissionOperation(mission, commands, operation, input, options = {}) {
+  // SEC-PR17-01 : lecture d'abord, dans la même transaction que l'écriture (défense en profondeur ;
+  // dispatch.js fait le même contrôle avant). Réponse identique à celle d'une mission inexistante.
+  if (!mission || !canReadMission(mission, options.actorId, options.scopes, options.orgId)) fail(404, "Mission introuvable");
   if (operation === "transition") return { mission: transitionMission(mission, input, options), changed: true, httpStatus: 200 };
   if (operation === "start") return { ...startMissionTask(mission, commands, input?.taskId, { ...options, costCents: input?.costCents, input }), httpStatus: 200 };
   if (operation === "deliver") return { httpStatus: 200, changed: true, replaceCommand: true, ...addDeliverable(mission, commands, input, options) };

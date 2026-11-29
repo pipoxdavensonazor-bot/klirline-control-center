@@ -16,7 +16,7 @@ Fusionner la PR #15 sur `cursor/klirline-control-center` **déclenche le déploi
 2. **CI de la tête de PR** (lecture) : `ci / tests`, `ci / secret-scan` et `Workers Builds: klirline-control-center` doivent être à `success` sur le SHA de tête de la PR #15.
 3. **Production avant fusion** (lecture) : les deux variables du poll se chargent depuis le fichier d'identifiants, sans écho (`set +x`, aucun journal).
    ```
-   CF_ACCOUNT_ID=<ID de compte> VERIF_OUT=<dossier> scripts/verif-post-deploy.sh --avant   # attendu : GO, version active = b3183e14…
+   CF_ACCOUNT_ID=<ID de compte> VERIF_OUT=<dossier> scripts/verif-post-deploy.sh --avant   # attendu : GO, sonde EXPECTED-403, version active = VERSION_ATTENDUE (défaut ef3cc483…) ; historique : avant la livraison 1, b3183e14 et 404
    npx wrangler deployments list --name klirline-control-center                               # lecture : version active et pourcentage
    npx wrangler versions list --name klirline-control-center                                  # lecture : b3183e14 présente parmi les 100 dernières
    ```
