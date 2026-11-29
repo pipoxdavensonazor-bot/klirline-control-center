@@ -94,6 +94,9 @@ jobs:
       - name: "hq-permissions-pr17 (SEC-PR17 : écrire exige de lire, 404 uniforme, matrice 70 cases)"
         run: node scripts/hq-permissions-pr17.mjs
 
+      - name: "hq-execution-provider (EXECUTION-001 : interface ExecutionProvider + grok-bot-poll, bail, reprise, validation humaine)"
+        run: node scripts/hq-execution-provider.mjs
+
       - name: "hq-compat-rollback (B3 : données du nouveau code relues par 45c701a, missions v2 bloquées)"
         run: node scripts/hq-compat-rollback.mjs
 
