@@ -94,7 +94,10 @@ try {
   const c2 = await call("POST", "/api/hq/command", { text: "Commande terminée", ownerSlug: "sandbox-klirline" });
   const cl2 = await call("POST", `/api/hq/commands/${c2.body.command.id}/claim`, {});
   await call("PATCH", `/api/hq/commands/${c2.body.command.id}`, { status: "done", proof: "Preuve fictive.", attemptId: cl2.body.command.claim.attemptId, claimToken: cl2.body.claimToken });
-  Object.assign(ids, { m1: m1.mid, m2: m2.mid, c1: c1.body.command.id, c2: c2.body.command.id });
+  // Mission libre (sans modèle) créée par le nouveau code : tâche par défaut (PR missions libres).
+  const m3 = await call("POST", "/api/hq/missions", { objective: "Mission libre fictive (compatibilité)", successCriterion: "Critère fictif", ownerSlug: "office-klirline" });
+  const m3ready = await call("POST", `/api/hq/missions/${m3.body.mission.id}/transition`, { status: "ready" });
+  Object.assign(ids, { m3: m3.body.mission.id, t3: m3.body.mission.tasks?.[0]?.id, m1: m1.mid, m2: m2.mid, c1: c1.body.command.id, c2: c2.body.command.id });
   const auditA = await count("hq_audit");
   const commandsA = await count("hq_command"); // 2 commandes directes + 2 commandes de tâches de mission
   const approvalA = (await missionBody(m1.mid)).approvals.at(-1);
@@ -111,8 +114,13 @@ try {
   check("CB", "Phase B exécute bien 45c701a (sonde /api/hq/audit : 404 sur l'ancien code)", probeOld.status === 404, `sonde ${probeOld.status}`);
   const badReads = Object.entries(reads).filter(([, r]) => r.status !== 200).map(([k, r]) => `${k}=${r.status}`);
   check("C1", "45c701a lit sans erreur les données du nouveau code (commandes, missions, roster, commande done) — aucun plantage, schéma accepté (hq_audit inconnu ignoré)",
-    !badReads.length && reads.commandes.body.commands.length === commandsA && reads.missions.body.missions.length === 2 && reads.commande2.body.command.status === "done" && reads.mission2.body.mission.status === "done",
+    !badReads.length && reads.commandes.body.commands.length === commandsA && reads.missions.body.missions.length === 3 && reads.commande2.body.command.status === "done" && reads.mission2.body.mission.status === "done",
     `lectures : ${badReads.join(", ") || "ok"} ; commandes=${reads.commandes.body.commands?.length}/${commandsA} missions=${reads.missions.body.missions?.length}`);
+  const m3old = await call("GET", `/api/hq/missions/${ids.m3}`, null, COO);
+  const m3start = await call("POST", `/api/hq/missions/${ids.m3}/tasks/${ids.t3}/start`, {}, A);
+  check("C1b", "45c701a lit sans erreur la mission libre écrite par le nouveau code (tâche par défaut, statut ready) et démarre cette tâche",
+    m3ready.status === 200 && m3old.status === 200 && m3old.body.mission.tasks.length === 1 && m3old.body.mission.tasks[0].key === "mission" && (m3start.status === 200 || m3start.status === 201),
+    `ready ${m3ready.status}, lecture ${m3old.status}, tâches ${m3old.body.mission?.tasks?.length}, start ${m3start.status} ${m3start.body.error || ""}`);
   check("C2", "45c701a ne reconnaît pas l'approbation v2 : mission v2 approuvée affichée sans approbation valide",
     reads.mission1.body.mission?.approvalValid === false, `approvalValid=${reads.mission1.body.mission?.approvalValid}`);
   const blocked = await call("POST", `/api/hq/missions/${ids.m1}/transition`, { status: "done", result: "Clôture sous l'ancien code." }, COO);
@@ -139,7 +147,7 @@ try {
   const listC = await call("GET", "/api/hq/commands", null, A);
   const legacy = (m1c.body.mission?.approvals || []).filter((a) => a.legacy === true);
   check("C6", "Retour au nouveau code : données écrites par 45c701a lisibles ; l'approbation de l'ancien schéma est marquée legacy (ne valide rien) ; journal conservé",
-    m1c.status === 200 && listC.status === 200 && listC.body.commands.length === commandsA + 1 && legacy.length >= 1 && await count("hq_audit") >= auditA,
+    m1c.status === 200 && listC.status === 200 && listC.body.commands.length === commandsA + 2 && legacy.length >= 1 && await count("hq_audit") >= auditA,
     `mission ${m1c.status}, commandes ${listC.body.commands?.length}, legacy ${legacy.length}, audit ${await count("hq_audit")}`);
 } finally {
   if (mf) await mf.dispose().catch(() => {});
