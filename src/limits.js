@@ -8,6 +8,9 @@ export const API_LIMITS = {
   maxBodyBytes: 32_768,
 };
 
+// Les compteurs d'export de sauvegarde vivent 1 h : ne pas les effacer avec la fenêtre de 60 s.
+export const RATE_RETENTION_MS = 60 * 60 * 1000;
+
 export const RATE_OBJECT_NAME = "api-rate";
 
 export function rateKey({ email, ip } = {}) {

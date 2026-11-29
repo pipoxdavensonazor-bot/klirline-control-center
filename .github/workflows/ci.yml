@@ -79,6 +79,9 @@ jobs:
       - name: hq-worker-lot2 (quota par identité, catalogue par organisation)
         run: node scripts/hq-worker-lot2.mjs
 
+      - name: hq-worker-backup-export (4B : route CEO POST /api/admin/backup, CSRF, clés, isolation, pas de restauration)
+        run: node scripts/hq-worker-backup-export.mjs
+
       - name: hq-do-lot2 (atomicité, audit en ajout seul, sauvegarde/restauration ; Durable Object local)
         run: node scripts/hq-do-lot2.mjs
 
