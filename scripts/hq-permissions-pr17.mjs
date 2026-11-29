@@ -4,6 +4,11 @@
 // panne du journal injectable). Partie 2 : Worker complet (JWT Access signés localement) pour l'identité
 // sans organisation. Valeurs factices, aucun réseau externe, aucun secret ; claimToken jamais affiché.
 // Usage : node scripts/hq-permissions-pr17.mjs [--matrix <fichier.json>]
+//
+// VARIANTE TRONC (t127u) : le tronc cd6b3d9 n'a ni la tâche par défaut des missions libres (E1) ni la
+// lecture par le propriétaire (E2) de la PR #17. Les montages utilisent donc le modèle
+// « klirprospect-synthese » (une tâche, propriétaire klirprospect), le propriétaire n'est PAS lecteur
+// (404 attendu), et P7 (tâche par défaut, propre à E1) n'est pas exécuté. Le reste est inchangé.
 import { spawnSync } from "node:child_process";
 import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -24,6 +29,7 @@ const results = [];
 const record = (id, name, ok, detail) => { results.push({ id, ok }); console.log(`${ok ? "PASS" : "FAIL"} ${id} — ${name}${ok ? "" : `\n     ${detail}`}`); };
 const MARK = "OBJ-CONFIDENTIEL-PR17";
 const OBJECTIVE = `${MARK} : objectif fictif de la mission`;
+const TEMPLATE = { template: "klirprospect-synthese" };
 
 // ---------- Partie 1 : pilote DO ----------
 const persist = path.join(work, "do");
@@ -47,22 +53,22 @@ const count = async (table, where = "1=1", org = "klirline") => Number((await sq
 
 const ID = {
   creator: { label: "machine créatrice (office-poll)", kind: "machine", actor: "office-poll", scopes: ["work"], org: "klirline" },
-  owner: { label: "machine propriétaire (office-klirline)", kind: "propriétaire", actor: "office-klirline", scopes: ["work"], org: "klirline" },
+  owner: { label: "machine propriétaire (klirprospect, non lectrice sur le tronc)", kind: "propriétaire", actor: "klirprospect", scopes: ["work"], org: "klirline" },
   coo: { label: "humain validateur (coo)", kind: "validateur", actor: "coo", scopes: ["work", "review"], human: true, org: "klirline" },
   ceo: { label: "humain CEO", kind: "humain", actor: "ceo", scopes: ["work", "review"], human: true, org: "klirline" },
   review: { label: "machine review (ops-review)", kind: "machine", actor: "ops-review", scopes: ["review"], org: "klirline" },
   otherM: { label: "autre machine même org", kind: "autre", actor: "machine-x", scopes: ["work"], org: "klirline" },
   otherH: { label: "autre humain même org (work)", kind: "autre", actor: "klirbuild", scopes: ["work"], human: true, org: "klirline" },
-  ownerB: { label: "propriétaire, autre org", kind: "propriétaire", actor: "office-klirline", scopes: ["work"], org: "org-b" },
+  ownerB: { label: "propriétaire, autre org", kind: "propriétaire", actor: "klirprospect", scopes: ["work"], org: "org-b" },
   creatorB: { label: "créateur, autre org", kind: "créateur", actor: "office-poll", scopes: ["work"], org: "org-b" },
   ceoB: { label: "humain CEO, autre org", kind: "humain", actor: "ceo", scopes: ["work", "review"], human: true, org: "org-b" },
 };
-const READERS = new Set(["creator", "owner", "coo", "ceo", "review"]);
+const READERS = new Set(["creator", "coo", "ceo", "review"]);
 const C = ID.creator; const COO = ID.coo;
 
 // Montages (tous écrits par la machine créatrice et le COO, organisation klirline).
 const fx = {
-  async qualify() { const m = await call("POST", "/api/hq/missions", { objective: OBJECTIVE, successCriterion: "Critère fictif", ownerSlug: "office-klirline" }, C); if (m.status !== 201) throw new Error(`montage : ${m.status} ${m.body.error}`); return { mid: m.body.mission.id, tid: m.body.mission.tasks[0]?.id }; },
+  async qualify() { const m = await call("POST", "/api/hq/missions", TEMPLATE, C); if (m.status !== 201) throw new Error(`montage : ${m.status} ${m.body.error}`); return { mid: m.body.mission.id, tid: m.body.mission.tasks[0]?.id }; },
   async ready() { const f = await fx.qualify(); await call("POST", `/api/hq/missions/${f.mid}/transition`, { status: "ready" }, C); return f; },
   async running() { const f = await fx.ready(); const s = await call("POST", `/api/hq/missions/${f.mid}/tasks/${f.tid}/start`, {}, C); return { ...f, cred: { attemptId: s.body.attemptId, claimToken: s.body.claimToken } }; },
   async inReview() {
@@ -96,7 +102,7 @@ function expected(key, op) {
   return {};
 }
 const ghost = (f) => ({ mid: `msn-${randomUUID()}`, tid: `tsk-${randomUUID()}`, hash: f.hash, cred: { attemptId: "att-fictif", claimToken: "jeton-fictif" } });
-const leaks = (r, f) => r.text.includes(MARK) || r.text.includes(f.mid) || /"tasks"|"events"|"objective"/.test(r.text);
+const leaks = (r, f) => r.text.includes(MARK) || r.text.includes("fiches fictives") || r.text.includes(f.mid) || /"tasks"|"events"|"objective"/.test(r.text);
 const matrix = [];
 for (const op of Object.keys(OPS)) {
   for (const key of Object.keys(ID)) {
@@ -134,26 +140,15 @@ record("P5", "Acteur non autorisé qui démarre une tâche : 404, aucun claimTok
     bogus.status === 404 && stolen.status === 404 && (row.deliverables || []).length === 0 && !leaks(stolen, f),
     `jeton inconnu ${bogus.status}, jeton volé ${stolen.status}, livrables écrits ${(row.deliverables || []).length}`);
 }
-// P7 : transitions concurrentes d'une mission libre sans tâche (forme d'avant la PR #17).
-{
-  const f = await fx.qualify();
-  const row = JSON.parse((await sql(`SELECT body FROM hq_mission WHERE id = '${f.mid}'`)).rows[0].body);
-  await sql(`UPDATE hq_mission SET body = '${JSON.stringify({ ...row, tasks: [] }).replace(/'/g, "''")}' WHERE id = '${f.mid}'`);
-  const rs = await Promise.all([1, 2, 3, 4].map(() => call("POST", `/api/hq/missions/${f.mid}/transition`, { status: "ready" }, C)));
-  const after = JSON.parse((await sql(`SELECT body FROM hq_mission WHERE id = '${f.mid}'`)).rows[0].body);
-  const okN = rs.filter((r) => r.status === 200).length;
-  record("P7", "4 transitions « ready » concurrentes d'une mission libre sans tâche : une seule réussit, une seule tâche à l'arrivée",
-    okN === 1 && after.tasks.length === 1 && after.status === "ready" && after.events.filter((e) => e.type === "task").length === 1,
-    `réussites ${okN}, statuts ${rs.map((r) => r.status)}, tâches ${after.tasks.length}`);
-}
+// P7 : propre à E1 (tâche par défaut des missions libres, PR #17) : non exécuté sur le tronc.
 // P8 : panne du journal pendant la création d'une mission libre : rien n'est écrit.
 {
   const m0 = await count("hq_mission"); const a0 = await count("hq_audit"); const c0 = await count("hq_command");
   await fault("audit");
-  let r; try { r = await call("POST", "/api/hq/missions", { objective: OBJECTIVE, successCriterion: "Critère fictif", ownerSlug: "office-klirline" }, C); } finally { await fault(""); }
+  let r; try { r = await call("POST", "/api/hq/missions", TEMPLATE, C); } finally { await fault(""); }
   const m1 = await count("hq_mission"); const a1 = await count("hq_audit"); const c1 = await count("hq_command");
-  const retry = await call("POST", "/api/hq/missions", { objective: OBJECTIVE, successCriterion: "Critère fictif", ownerSlug: "office-klirline" }, C);
-  record("P8", "Panne du journal pendant la création d'une mission libre : erreur, ni mission ni tâche ni commande ni audit ; reprise = 1 mission, 1 tâche, 1 entrée",
+  const retry = await call("POST", "/api/hq/missions", TEMPLATE, C);
+  record("P8", "Panne du journal pendant la création d'une mission (modèle) : erreur, ni mission ni tâche ni commande ni audit ; reprise = 1 mission, 1 tâche, 1 entrée",
     r.status >= 500 && m1 === m0 && a1 === a0 && c1 === c0 && retry.status === 201 && retry.body.mission.tasks.length === 1 && await count("hq_mission") === m0 + 1 && await count("hq_audit") === a0 + 1,
     `panne ${r.status}, missions ${m0}→${m1}, audit ${a0}→${a1}, commandes ${c0}→${c1}, reprise ${retry.status}`);
 }
@@ -184,11 +179,11 @@ record("P5", "Acteur non autorisé qui démarre une tâche : 404, aucun claimTok
 // P11 : couche métier seule (défense en profondeur, dans la transaction) : runMissionOperation refuse un non-lecteur.
 {
   const { createMission, runMissionOperation } = await import("../src/hq/missions.js");
-  const m = createMission({ objective: OBJECTIVE, successCriterion: "Critère fictif", ownerSlug: "office-klirline" }, "office-poll", { orgId: "klirline" });
+  const m = createMission(TEMPLATE, "office-poll", { orgId: "klirline" });
   const tryOp = (actorId, scopes, orgId, op = "transition", input = { status: "ready" }) => { try { runMissionOperation(m, [], op, input, { actorId, scopes, orgId, human: false }); return 200; } catch (e) { return e.status; } };
   const denied = ["transition", "start", "deliver", "decide", "act"].map((op) => tryOp("machine-x", ["work"], "klirline", op, op === "start" ? { taskId: m.tasks[0].id } : op === "act" ? { type: "email", body: "x", idempotencyKey: "act-unit-0001" } : { status: "ready" }));
   record("P11", "Couche métier (runMissionOperation, exécutée dans la transaction du DO) : non-lecteur refusé 404 sur les 5 opérations ; propriétaire autre org 404 ; créateur accepté",
-    denied.every((s) => s === 404) && tryOp("office-klirline", ["work"], "org-b") === 404 && tryOp("office-poll", ["work"], "klirline") === 200, `non-lecteur ${denied}, propriétaire org-b ${tryOp("office-klirline", ["work"], "org-b")}, créateur ${tryOp("office-poll", ["work"], "klirline")}`);
+    denied.every((s) => s === 404) && tryOp("klirprospect", ["work"], "org-b") === 404 && tryOp("office-poll", ["work"], "klirline") === 200, `non-lecteur ${denied}, propriétaire org-b ${tryOp("klirprospect", ["work"], "org-b")}, créateur ${tryOp("office-poll", ["work"], "klirline")}`);
 }
 await mf.dispose();
 
@@ -216,7 +211,7 @@ await mf.dispose();
   });
   const w = new Miniflare(opts); await w.ready;
   const wcall = async (method, p, body, t) => { const r = await w.dispatchFetch(`http://centre.klirline.com${p}`, { method, headers: { "content-type": "application/json", "cf-access-jwt-assertion": t, "cf-connecting-ip": "198.51.100.9" }, body: method === "GET" ? undefined : JSON.stringify(body || {}) }); const text = await r.text(); return { status: r.status, text }; };
-  const m = await wcall("POST", "/api/hq/missions", { objective: OBJECTIVE, successCriterion: "Critère fictif", ownerSlug: "office-klirline" }, tok(IDS.creator));
+  const m = await wcall("POST", "/api/hq/missions", TEMPLATE, tok(IDS.creator));
   const mid = JSON.parse(m.text).mission.id; const tid = JSON.parse(m.text).mission.tasks[0].id; const gid = `msn-${randomUUID()}`;
   const paths = (id) => [["GET", `/api/hq/missions/${id}`], ["POST", `/api/hq/missions/${id}/transition`], ["POST", `/api/hq/missions/${id}/tasks/${tid}/start`], ["POST", `/api/hq/missions/${id}/deliverables`], ["POST", `/api/hq/missions/${id}/approval`], ["POST", `/api/hq/missions/${id}/actions`], ["GET", "/api/hq/missions"]];
   const real = []; const fake = [];
