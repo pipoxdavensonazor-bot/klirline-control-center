@@ -145,6 +145,12 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
       return { status: 200, body: { mode: "hq", mission: presentMission(mission, actorId, clock, orgId) } };
     }
     if (method !== "POST" || missionOne) return { status: 404, body: { error: "Introuvable" } };
+    // SEC-PR17-01 : toute écriture exige d'abord la lecture. Qui ne peut pas lire la mission reçoit la
+    // même réponse que pour une mission inexistante (404 uniforme, aucun contenu, aucun message métier),
+    // AVANT le contrôle de portée (sinon 403/404 révélerait l'existence). Le contrôle est refait dans la
+    // transaction du Durable Object (runMissionOperation), sur la version lue au moment de l'écriture.
+    const current = await store.missionGet(rawId);
+    if (!current || !canReadMission(current, actorId, scopes, orgId)) return { status: 404, body: { error: "Mission introuvable" } };
     const operation = missionStart ? "start" : { transition: "transition", deliverables: "deliver", approval: "decide", actions: "act" }[missionAction[2]];
     const needed = operation === "decide" || (operation === "transition" && body?.status === "done") ? "review" : "work";
     if (!allows(scopes, needed)) return { status: 403, body: { error: "Cette identité n'a pas ce droit." } };

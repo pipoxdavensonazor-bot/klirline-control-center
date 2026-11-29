@@ -157,17 +157,24 @@ test("P5", "Le reste reçoit 403 : routes hors /api/hq, journal d'audit, approba
   const m = await call("POST", "/api/hq/missions", { template: "klirprospect-synthese" }, COO);
   assert(m.status === 201, `mission humaine : ${m.status}`);
   const mid = m.body.mission.id;
+  // SEC-PR17-01 : écrire exige de lire. Sur sa propre mission (lisible), le poll reçoit 403 (portée
+  // review manquante) ; sur la mission du COO, qu'il ne lit pas, 404 uniforme (cas ajouté ci-dessous).
+  const own = await call("POST", "/api/hq/missions", { objective: "Mission fictive du poll", successCriterion: "Critère fictif" });
+  assert(own.status === 201, `mission du poll : ${own.status}`);
+  const pid = own.body.mission.id;
   const cases = {
     bootstrap: await call("GET", "/api/bootstrap"),
     decision: await call("POST", "/api/decision", { taskId: "x", decision: "approve" }),
     command: await call("POST", "/api/command", { text: "x" }),
     audit: await call("GET", "/api/hq/audit"),
-    approval: await call("POST", `/api/hq/missions/${mid}/approval`, { decision: "approve", presentedHash: "sha256-0" }),
-    cloture: await call("POST", `/api/hq/missions/${mid}/transition`, { status: "done" }),
+    approval: await call("POST", `/api/hq/missions/${pid}/approval`, { decision: "approve", presentedHash: "sha256-0" }),
+    cloture: await call("POST", `/api/hq/missions/${pid}/transition`, { status: "done" }),
     orphelin: await call("GET", "/api/hq/commands?status=pending", undefined, ORPHAN),
   };
   const bad = Object.entries(cases).filter(([, r]) => r.status !== 403).map(([k, r]) => `${k}=${r.status}`);
   assert(!bad.length, `attendu 403 : ${bad.join(", ")}`);
+  const hidden = [await call("POST", `/api/hq/missions/${mid}/approval`, { decision: "approve", presentedHash: "sha256-0" }), await call("POST", `/api/hq/missions/${mid}/transition`, { status: "done" })];
+  assert(hidden.every((r) => r.status === 404), `mission non lisible (COO) : ${hidden.map((r) => r.status)} (attendu 404 uniforme)`);
   const outsider = await call("GET", "/api/hq/commands", undefined, OUTSIDER);
   assert(outsider.status === 401 || outsider.status === 403, `Client ID non autorisé : ${outsider.status}`);
   const anonymous = await call("GET", "/api/hq/commands", undefined, null);
