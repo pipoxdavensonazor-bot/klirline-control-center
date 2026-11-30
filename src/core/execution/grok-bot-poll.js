@@ -11,6 +11,7 @@
 // par status/collect. Toutes les règles (lecture avant écriture, isolation d'organisation, bail,
 // double exécution, validation humaine) restent appliquées côté serveur par le Worker.
 import { ExecutionError, OUTPUT_KINDS, registerProvider, stateFromMission } from "./provider.js";
+import { authorizeAction, runGuardedAction } from "./action-gate.js";
 
 export const PROVIDER_ID = "grok-bot-poll";
 export const DELIVERABLE_MAX = 4000; // limite serveur actuelle (missions.js) ; non modifiée.
@@ -131,6 +132,17 @@ export function grokBotPollProvider({ transport, agentSlug = "office-klirline" }
     async heartbeat(lease) {
       const body = check(await transport("POST", `/api/hq/commands/${lease.commandId}/heartbeat`, { attemptId: lease.attemptId, claimToken: lease.claimToken }), [200], "Heartbeat");
       return { leaseUntil: body.command?.claim?.leaseUntil || body.leaseUntil || null, outcome: body.outcome || null };
+    },
+
+    // Revue PR #21 (point 1) : autorisation au moment de l'action. À appeler JUSTE AVANT tout outil
+    // sensible (envoi, publication, paiement, ordre, fusion, push, déploiement, secret, restauration,
+    // droits, création de compte). Sans autorisation, l'outil n'est pas appelé (ActionDenied).
+    async authorize(lease, category, action) {
+      return authorizeAction(transport, lease, category, action);
+    },
+
+    async runSensitive(lease, category, action, execute) {
+      return runGuardedAction({ transport, lease, category, action, execute });
     },
 
     // output : { body, kind: "agent"|..., costCents? }

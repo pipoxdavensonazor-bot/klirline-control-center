@@ -90,7 +90,7 @@ const hqStatusLabel = {
   cancelled: "Annulé",
 };
 const hqDivisions = ["Toutes", "Ops", "Produits", "Média", "Trading", "Autres"];
-const hqRouteLabel = { explicit: "Agent choisi", keyword: "Réparti par mot-clé", triage: "Triage" };
+const hqRouteLabel = { explicit: "Agent choisi", keyword: "Réparti par mot-clé", poste: "Réparti par poste", triage: "Triage" };
 const hqPriorityLabel = { basse: "Basse", normale: "Normale", haute: "Haute" };
 
 const app = document.querySelector("#app");
@@ -536,7 +536,7 @@ function hqCommandActions(command) {
 }
 
 function hqCommandCard(command) {
-  return `<article class="card hq-card" data-hq-command="${escapeHtml(command.id)}"><div class="chips">${chip(hqTone(command.status), hqStatusLabel[command.status] || command.status)}${chip("", hqPriorityLabel[command.priority] || command.priority)}</div><h3>${escapeHtml(command.ownerName)}</h3><p>${escapeHtml(command.text)}</p><p class="muted">${escapeHtml(when(command.createdAt))} · ${escapeHtml(hqRouteLabel[command.routedBy] || command.routedBy)}</p>${hqEvidence(command)}${hqCommandActions(command)}</article>`;
+  return `<article class="card hq-card" data-hq-command="${escapeHtml(command.id)}"><div class="chips">${chip(hqTone(command.status), hqStatusLabel[command.status] || command.status)}${chip("", hqPriorityLabel[command.priority] || command.priority)}</div><h3>${escapeHtml(command.ownerName)}</h3><p>${escapeHtml(command.text)}</p><p class="muted">${escapeHtml(when(command.createdAt))} · ${escapeHtml(hqRouteLabel[command.routedBy] || command.routedBy)}${command.poste ? ` · Poste : ${escapeHtml(command.poste.name)}` : ""}${command.risk?.level === "approbation-ceo" ? ` · Approbation CEO requise (${escapeHtml((command.risk.categories || []).join(", "))})` : ""}</p>${hqEvidence(command)}${hqCommandActions(command)}</article>`;
 }
 
 function bureauHtml() {

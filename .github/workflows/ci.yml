@@ -100,6 +100,12 @@ jobs:
       - name: "hq-execution-provider (EXECUTION-001 : interface ExecutionProvider + grok-bot-poll, bail, reprise, validation humaine)"
         run: node scripts/hq-execution-provider.mjs
 
+      - name: "hq-postes-autonomes (catalogue des postes, attribution par poste, risque serveur, approbation CEO imposée)"
+        run: node scripts/hq-postes-autonomes.mjs
+
+      - name: "hq-autorisation-action (revue PR #21 : refus avant action, approbation CEO liée et à usage unique, catégorie inconnue refusée)"
+        run: node scripts/hq-autorisation-action.mjs
+
       - name: "hq-compat-rollback (B3 : données du nouveau code relues par 45c701a, missions v2 bloquées)"
         run: node scripts/hq-compat-rollback.mjs
 

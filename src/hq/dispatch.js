@@ -5,6 +5,7 @@ import { canReadMission, createMission, isMissionId, presentMission } from "./mi
 import { rosterView } from "./roster.js";
 import { auditBase, auditFinish } from "./audit.js";
 import { SKILL_REGISTRY } from "./skills.js";
+import { catalogApplies, posteById, postesView } from "./postes.js";
 
 function present(command) {
   return publicCommand(command);
@@ -43,7 +44,7 @@ const NO_SCOPE = { status: 403, body: { error: "Cette identité n'a pas ce droit
 // la réponse est 503 et rien n'a été écrit. Le balayage des baux (T13, sur lecture) journalise
 // chaque expiration dans sa propre transaction. Lecture du journal : humains seulement.
 // Méthode d'écriture du dépôt → nombre d'arguments métier ; auditBase est toujours passé en dernier.
-const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, missionInsert: 1, missionOperate: 5 };
+const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, approve: 3, authorize: 3, assign: 3, missionInsert: 1, missionOperate: 5 };
 
 function auditingStore(store, base, sweepBase, state) {
   const tracked = { ...store };
@@ -98,7 +99,7 @@ export async function dispatchHq(store, request) {
   return result;
 }
 
-async function dispatchCore(store, { method, pathname, searchParams, body, actorId, now, scopes, human, orgId }) {
+async function dispatchCore(store, { method, pathname, searchParams, body, actorId, now, scopes, human, orgId, email, ceoApprovers }) {
   const clock = now instanceof Date ? now : new Date();
   if (method !== "GET" && body && typeof body === "object") {
     try {
@@ -109,6 +110,20 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
   }
   if (method === "GET" && pathname === "/api/hq/skills") return { status: 200, body: { mode: "hq", skills: SKILL_REGISTRY } };
   if (method === "POST" && pathname.startsWith("/api/hq/skills")) return { status: 403, body: { error: "Une compétence ne s'active pas elle-même." } };
+  // Postes autonomes : lecture du catalogue. Contrôle serveur : humain ou portée work/review, et
+  // organisation du catalogue seulement (une autre organisation reçoit 404, sans contenu).
+  if (pathname === "/api/hq/postes" || pathname.startsWith("/api/hq/postes/")) {
+    if (method !== "GET") return { status: 405, body: { error: "Catalogue des postes en lecture seule." } };
+    if (human !== true && !writes(scopes)) return NO_SCOPE;
+    if (!catalogApplies(orgId)) return { status: 404, body: { error: "Catalogue introuvable" } };
+    if (store.sweep) await store.sweep(clock);
+    const view = postesView(await store.list({}));
+    if (pathname === "/api/hq/postes") return { status: 200, body: { mode: "hq", ...view } };
+    const id = pathname.slice("/api/hq/postes/".length);
+    const poste = posteById(id) ? view.postes.find((item) => item.id === id) : null;
+    if (!poste) return { status: 404, body: { error: "Poste introuvable" } };
+    return { status: 200, body: { mode: "hq", version: view.version, poste } };
+  }
   if (method === "GET" && pathname === "/api/hq/connections") return { status: 200, body: { mode: "hq", connections: CONNECTIONS } };
   if (method === "GET" && pathname === "/api/hq/clients") return { status: 200, body: { mode: "hq", clients: visibleClients(actorId, orgId) } };
   const clientMatch = pathname.match(/^\/api\/hq\/clients\/([^/]+)$/);
@@ -191,7 +206,7 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
   if (method === "POST" && pathname === "/api/hq/command") {
     if (!writes(scopes)) return NO_SCOPE;
     const idempotencyKey = normalizeIdempotencyKey(body?.idempotencyKey);
-    const command = buildHqCommand(body, actorId, { now: clock });
+    const command = buildHqCommand(body, actorId, { now: clock, orgId });
     if (!idempotencyKey) {
       await store.insert(command);
       return { status: 201, body: { mode: "hq", command: present(command) } };
@@ -218,11 +233,49 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
     } catch (error) {
       return { status: error.status || 400, body: { error: error.message } };
     }
+    // Revue PR #21 : purpose « prepare » (bail de préparation d'une commande à risque) ou absent.
+    const purpose = body?.purpose == null ? null : String(body.purpose);
+    if (purpose != null && purpose !== "prepare" && purpose !== "execute") return { status: 400, body: { error: "purpose inconnu (prepare ou execute)." } };
     return store.claim(claimRoute.id, {
       actorId,
       now: clock,
       note: body?.note ?? body?.agentNote,
+      purpose,
+      human,
+      posteGuard: true,
     });
+  }
+
+  // t146u (A3b) : POST /api/hq/commands/:id/assign { ownerSlug?, delegate?, reason } — humain + review.
+  const assignRoute = commandId(pathname, "/assign");
+  if (assignRoute) {
+    if (assignRoute.error) return assignRoute.error;
+    if (method !== "POST") return { status: 404, body: { error: "Introuvable" } };
+    if (human !== true || !allows(scopes, "review")) return { status: 403, body: { mode: "hq", outcome: "refused", error: "Seul un humain autorisé (portée review) réassigne ou délègue une commande." } };
+    if (!store.assign) return { status: 501, body: { error: "Réassignation indisponible sur ce dépôt." } };
+    return store.assign(assignRoute.id, body || {}, { actorId, now: clock, human, scopes });
+  }
+
+  // Revue PR #21 (points 2 et 4) : POST /api/hq/commands/:id/approve { category, action }.
+  // Réservé au CEO (identité serveur), lié à commandId + catégorie + empreinte de l'action.
+  const approveRoute = commandId(pathname, "/approve");
+  if (approveRoute) {
+    if (approveRoute.error) return approveRoute.error;
+    if (method !== "POST") return { status: 404, body: { error: "Introuvable" } };
+    if (human !== true) return { status: 403, body: { mode: "hq", outcome: "denied", error: "Seul un humain authentifié approuve une action sensible." } };
+    if (!store.approve) return { status: 501, body: { error: "Approbation indisponible sur ce dépôt." } };
+    return store.approve(approveRoute.id, body || {}, { actorId, now: clock, human, email, ceoApprovers: Array.isArray(ceoApprovers) ? ceoApprovers : [] });
+  }
+
+  // Revue PR #21 (point 1) : POST /api/hq/commands/:id/authorize { attemptId, claimToken, category, action }.
+  // Appelé par le garde de l'outil JUSTE AVANT l'appel externe ; consomme l'approbation (usage unique).
+  const authorizeRoute = commandId(pathname, "/authorize");
+  if (authorizeRoute) {
+    if (authorizeRoute.error) return authorizeRoute.error;
+    if (method !== "POST") return { status: 404, body: { error: "Introuvable" } };
+    if (!allows(scopes, "work")) return NO_SCOPE;
+    if (!store.authorize) return { status: 403, body: { mode: "hq", outcome: "denied", authorized: false, error: "Autorisation indisponible : refus par défaut." } };
+    return store.authorize(authorizeRoute.id, body || {}, { actorId, now: clock });
   }
 
   // T6/T7 (lot 2) : POST /api/hq/commands/:id/heartbeat { attemptId, claimToken }.
@@ -261,7 +314,7 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
     } catch (error) {
       return { status: error.status || 400, body: { error: error.message } };
     }
-    return store.complete(match.id, body, { actorId, now: clock, scopes, human });
+    return store.complete(match.id, body, { actorId, now: clock, scopes, human, email, ceoApprovers: Array.isArray(ceoApprovers) ? ceoApprovers : [] });
   }
   return { status: 404, body: { error: "Introuvable" } };
 }
