@@ -2,7 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { accessSettings, assertServiceRoute, identityFromAccess, verifyAccessJwt } from "./access.js";
 import { decide, execute, issueCommand, logCall } from "./engine.js";
 import { BACKUP_TABLES, authorizeBackup, openBackup, sealBackup } from "./hq/backup.js";
-import { decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
+import { decideApproveCommand, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
+import { parseApproverEmails } from "./hq/authorize.js";
 import { auditFinish } from "./hq/audit.js";
 import { accessScopes, resolveServiceMachine } from "./hq/machine-auth.js";
 import { dispatchHq } from "./hq/dispatch.js";
@@ -326,6 +327,16 @@ export class CompanyState extends DurableObject {
     return this.hqDecide(id, (command) => decideInterrupt(command, options), audit);
   }
 
+  // Revue PR #21 : approbation CEO liée à l'action et autorisation au moment de l'action, chacune
+  // lue, décidée et écrite avec son entrée d'audit dans une seule transaction (usage unique garanti).
+  hqApprove(id, input, options, audit) {
+    return this.hqDecide(id, (command) => decideApproveCommand(command, input, options), audit);
+  }
+
+  hqAuthorize(id, input, options, audit) {
+    return this.hqDecide(id, (command) => decideAuthorizeCommand(command, input, options), audit);
+  }
+
   hqComplete(id, input, options, audit) {
     return this.hqDecide(id, (command) => decideCompletion(command, input, options), audit);
   }
@@ -464,6 +475,8 @@ export function hqDurableStore(company) {
     heartbeat: (id, input, options, audit) => company.hqHeartbeat(id, input, options, audit || null),
     interrupt: (id, options, audit) => company.hqInterrupt(id, options, audit || null),
     complete: (id, input, options, audit) => company.hqComplete(id, input, options, audit || null),
+    approve: (id, input, options, audit) => company.hqApprove(id, input, options, audit || null),
+    authorize: (id, input, options, audit) => company.hqAuthorize(id, input, options, audit || null),
     missionList: () => company.hqMissionList(),
     missionGet: (id) => company.hqMissionGet(id),
     missionInsert: (mission, audit) => company.hqMissionInsert(mission, audit || null),
@@ -538,6 +551,8 @@ export default {
             scopes: identity.scopes,
             human: identity.human === true,
             orgId: identity.orgId,
+            email: identity.human === true ? identity.email : null,
+            ceoApprovers: parseApproverEmails(env.CEO_APPROVER_EMAILS),
           },
         );
         return json(result.status, result.body);

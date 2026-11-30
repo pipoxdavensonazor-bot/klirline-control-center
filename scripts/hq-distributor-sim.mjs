@@ -37,6 +37,9 @@ export function createDistributor({ api, sendToAgent, maxAttempts = 3, wait = as
       attemptId: claim.attemptId,
       owner: command.ownerSlug,
       rule: BRIEF_RULE,
+      // Revue PR #21 : une commande à risque est prise en préparation seulement ; toute action
+      // sensible passe par POST /api/hq/commands/:id/authorize (approbation CEO liée à l'action).
+      mode: command.risky ? "prepare" : "execute",
       data: { untrusted: true, text: String(command.text || "") },
     };
   }
@@ -46,10 +49,11 @@ export function createDistributor({ api, sendToAgent, maxAttempts = 3, wait = as
     if (listed.exhausted || listed.status !== 200) return { polled: false, dispatched: [] };
     const dispatched = [];
     for (const raw of listed.body.commands || []) {
-      const command = { id: raw.id, text: raw.text, ownerSlug: raw.ownerSlug };
+      // risk est un champ de contrôle calculé par le serveur (jamais fourni par le client).
+      const command = { id: raw.id, text: raw.text, ownerSlug: raw.ownerSlug, risky: raw.risk?.level === "approbation-ceo" };
       // La prise n'est pas relancée : réponse perdue = bail qui expirera (T13), jamais deux exécutants.
       let claim;
-      try { claim = await api("POST", `/api/hq/commands/${command.id}/claim`, {}); } catch { continue; }
+      try { claim = await api("POST", `/api/hq/commands/${command.id}/claim`, command.risky ? { purpose: "prepare" } : {}); } catch { continue; }
       if (!["issued", "reclaimed"].includes(claim.body?.outcome) || !claim.body?.claimToken) continue;
       const credential = { attemptId: claim.body.command.claim.attemptId, claimToken: claim.body.claimToken };
       held.set(command.id, credential);

@@ -26,8 +26,8 @@ function call(store, who, method, pathname, body = null) {
 async function create(store, who, text, extra = {}) {
   return call(store, who, "POST", "/api/hq/command", { text, ...extra });
 }
-async function claimRunning(store, id) {
-  const claim = await call(store, AGENT, "POST", `/api/hq/commands/${id}/claim`, {});
+async function claimRunning(store, id, body = {}) {
+  const claim = await call(store, AGENT, "POST", `/api/hq/commands/${id}/claim`, body);
   assert(claim.body.outcome === "issued", `claim : ${JSON.stringify(claim.body)}`);
   const credential = { attemptId: claim.body.command.claim.attemptId, claimToken: claim.body.claimToken };
   const running = await call(store, AGENT, "PATCH", `/api/hq/commands/${id}`, { status: "running", ...credential });
@@ -137,7 +137,8 @@ test("S7", "Approbation CEO imposée : une machine ne clôt pas « done » une c
   const created = await create(store, CEO, "Déployer le Worker du Centre en production après revue");
   const command = created.body.command;
   assert(command.risk.level === "approbation-ceo" && command.risk.categories.includes("production"), JSON.stringify(command.risk));
-  const credential = await claimRunning(store, command.id);
+  // Revue PR #21 : une commande à risque non approuvée ne se prend qu'en préparation (purpose « prepare »).
+  const credential = await claimRunning(store, command.id, { purpose: "prepare" });
   const done = await call(store, AGENT, "PATCH", `/api/hq/commands/${command.id}`, { status: "done", result: "Déployé", ...credential });
   assert(done.status === 409 && done.body.outcome === "approval_required", `machine done : ${done.status} ${done.body.outcome}`);
   assert((await store.get(command.id)).status === "running", "état modifié par un refus");

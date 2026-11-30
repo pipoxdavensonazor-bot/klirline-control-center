@@ -44,7 +44,7 @@ const NO_SCOPE = { status: 403, body: { error: "Cette identité n'a pas ce droit
 // la réponse est 503 et rien n'a été écrit. Le balayage des baux (T13, sur lecture) journalise
 // chaque expiration dans sa propre transaction. Lecture du journal : humains seulement.
 // Méthode d'écriture du dépôt → nombre d'arguments métier ; auditBase est toujours passé en dernier.
-const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, missionInsert: 1, missionOperate: 5 };
+const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, approve: 3, authorize: 3, missionInsert: 1, missionOperate: 5 };
 
 function auditingStore(store, base, sweepBase, state) {
   const tracked = { ...store };
@@ -99,7 +99,7 @@ export async function dispatchHq(store, request) {
   return result;
 }
 
-async function dispatchCore(store, { method, pathname, searchParams, body, actorId, now, scopes, human, orgId }) {
+async function dispatchCore(store, { method, pathname, searchParams, body, actorId, now, scopes, human, orgId, email, ceoApprovers }) {
   const clock = now instanceof Date ? now : new Date();
   if (method !== "GET" && body && typeof body === "object") {
     try {
@@ -233,11 +233,37 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
     } catch (error) {
       return { status: error.status || 400, body: { error: error.message } };
     }
+    // Revue PR #21 : purpose « prepare » (bail de préparation d'une commande à risque) ou absent.
+    const purpose = body?.purpose == null ? null : String(body.purpose);
+    if (purpose != null && purpose !== "prepare" && purpose !== "execute") return { status: 400, body: { error: "purpose inconnu (prepare ou execute)." } };
     return store.claim(claimRoute.id, {
       actorId,
       now: clock,
       note: body?.note ?? body?.agentNote,
+      purpose,
     });
+  }
+
+  // Revue PR #21 (points 2 et 4) : POST /api/hq/commands/:id/approve { category, action }.
+  // Réservé au CEO (identité serveur), lié à commandId + catégorie + empreinte de l'action.
+  const approveRoute = commandId(pathname, "/approve");
+  if (approveRoute) {
+    if (approveRoute.error) return approveRoute.error;
+    if (method !== "POST") return { status: 404, body: { error: "Introuvable" } };
+    if (human !== true) return { status: 403, body: { mode: "hq", outcome: "denied", error: "Seul un humain authentifié approuve une action sensible." } };
+    if (!store.approve) return { status: 501, body: { error: "Approbation indisponible sur ce dépôt." } };
+    return store.approve(approveRoute.id, body || {}, { actorId, now: clock, human, email, ceoApprovers: Array.isArray(ceoApprovers) ? ceoApprovers : [] });
+  }
+
+  // Revue PR #21 (point 1) : POST /api/hq/commands/:id/authorize { attemptId, claimToken, category, action }.
+  // Appelé par le garde de l'outil JUSTE AVANT l'appel externe ; consomme l'approbation (usage unique).
+  const authorizeRoute = commandId(pathname, "/authorize");
+  if (authorizeRoute) {
+    if (authorizeRoute.error) return authorizeRoute.error;
+    if (method !== "POST") return { status: 404, body: { error: "Introuvable" } };
+    if (!allows(scopes, "work")) return NO_SCOPE;
+    if (!store.authorize) return { status: 403, body: { mode: "hq", outcome: "denied", authorized: false, error: "Autorisation indisponible : refus par défaut." } };
+    return store.authorize(authorizeRoute.id, body || {}, { actorId, now: clock });
   }
 
   // T6/T7 (lot 2) : POST /api/hq/commands/:id/heartbeat { attemptId, claimToken }.
@@ -276,7 +302,7 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
     } catch (error) {
       return { status: error.status || 400, body: { error: error.message } };
     }
-    return store.complete(match.id, body, { actorId, now: clock, scopes, human });
+    return store.complete(match.id, body, { actorId, now: clock, scopes, human, email, ceoApprovers: Array.isArray(ceoApprovers) ? ceoApprovers : [] });
   }
   return { status: 404, body: { error: "Introuvable" } };
 }

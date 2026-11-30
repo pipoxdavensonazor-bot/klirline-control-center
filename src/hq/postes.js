@@ -6,9 +6,12 @@
 // - Le risque est calculé par le serveur à partir du texte ; aucun champ client ne le fixe ni ne le baisse
 //   (rejectImpersonation refuse « risk » et « poste » dans un corps de requête).
 // - Une commande « approbation-ceo » ne se clôt pas « done » par une machine : elle passe en
-//   awaiting_validation et seul un humain la clôt (voir decideCompletionCore).
+//   awaiting_validation et seul le CEO la clôt (voir decideCompletionCore ; human: true ne suffit plus).
+// - Revue PR #21 : elle ne se prend pas non plus en exécution sans approbation CEO (decideClaim), et
+//   chaque action sensible est autorisée au moment de l'action (authorize.js, core/execution/action-gate.js).
 // - Le catalogue ne s'applique qu'à son organisation (cloisonnement SaaS).
 import { fold, rosterAgent } from "./roster.js";
+import { SENSITIVE_ACTIONS, actionsFromLegacy, parseDeclaredActions } from "./authorize.js";
 import { POSTES, POSTES_ORG, POSTES_VERSION } from "../internal/klirline/postes.js";
 
 export const RISK_AUTO = "auto";
@@ -26,7 +29,11 @@ const RISK_PATTERNS = {
 };
 
 // Une négation explicite (« aucun envoi », « sans déployer », « ne pas publier ») neutralise le segment.
-const NEGATION = /\b(?:aucun|aucune|sans|ne pas|n'en|pas de|pas d'|jamais|interdit|interdits|ni)\b[^.;:!?\n]{0,48}/g;
+// Revue PR #21 (point 3) : la portée d'une négation s'arrête à la ponctuation (virgule comprise) et aux
+// liaisons qui ouvrent une autre demande (mais, puis, ensuite, et, cependant, toutefois, sauf, plutôt) :
+// « ne pas attendre, publier l'article » ou « sans délai puis payer » restent à risque. Le texte n'est
+// qu'un filet : il ne retire jamais une catégorie déclarée ou cataloguée (voir commandRisk).
+const NEGATION = /\b(?:aucun|aucune|sans|ne pas|n'en|pas de|pas d'|jamais|interdit|interdits|ni)\b(?:(?!\b(?:mais|puis|ensuite|et|cependant|toutefois|sauf|plutot)\b)[^.;:,!?\n]){0,40}/g;
 
 export function assessRisk(text) {
   const folded = fold(text).replace(/[’`]/g, "'").replace(NEGATION, " ");
@@ -125,13 +132,23 @@ export function taskByRef(text) {
   return null;
 }
 
-export function commandRisk(text) {
+// Revue PR #21 (point 3) : risque = union (jamais intersection) de trois sources :
+//   1. actions structurées déclarées par l'auteur (champ « actions », liste fermée ACTION_CATEGORIES) ;
+//   2. catégories de la tâche du catalogue citée en [référence] ;
+//   3. mots-clés lus dans le texte (filet supplémentaire : ne peut que monter le risque).
+// risk.actions (catégories structurées) est ce que vérifient le claim, l'approbation et l'autorisation
+// au moment de l'action. Catégorie inconnue déclarée = 400 (parseDeclaredActions).
+export function commandRisk(text, declaredActions = []) {
   const read = assessRisk(text);
   const ref = taskByRef(text);
   const declared = ref ? ref.task.categories || [] : [];
   const categories = RISK_CATEGORIES.filter((category) => read.categories.includes(category) || declared.includes(category));
-  const level = categories.length || ref?.task.risk === RISK_CEO ? RISK_CEO : RISK_AUTO;
-  return { level, categories, ...(ref ? { taskId: ref.task.id } : {}) };
+  const structured = parseDeclaredActions(declaredActions);
+  const actions = [...structured];
+  for (const action of actionsFromLegacy(categories)) if (!actions.includes(action)) actions.push(action);
+  const sensitive = actions.some((action) => SENSITIVE_ACTIONS.includes(action));
+  const level = sensitive || categories.length || ref?.task.risk === RISK_CEO ? RISK_CEO : RISK_AUTO;
+  return { level, categories, actions, declaredActions: structured, ...(ref ? { taskId: ref.task.id } : {}) };
 }
 
 const OPEN = new Set(["pending", "queued", "dispatched", "running", "awaiting_validation", "blocked"]);

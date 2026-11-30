@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DIVISIONS, fold, rosterAgent, routeCommand } from "./roster.js";
 import { RISK_CEO, catalogApplies, commandRisk, posteForAgent, routeByPoste, taskByRef } from "./postes.js";
+import { SENSITIVE_ACTIONS, decideApprove, decideAuthorize, isCeoApprover, missingApprovals, parseDeclaredActions } from "./authorize.js";
 
 export const HQ_STATUSES = [
   "pending",
@@ -98,6 +99,7 @@ export function publicCommand(command) {
       claimedAt: command.claim.claimedAt || null,
       leaseUntil: command.claim.leaseUntil || null,
       heartbeatAt: command.claim.heartbeatAt || null,
+      ...(command.claim.purpose ? { purpose: command.claim.purpose } : {}),
     };
   } else {
     copy.claim = null;
@@ -136,6 +138,7 @@ function issueLease(command, options, now, note, systemNote) {
       holder: String(options.actorId || ""),
       claimedAt,
       leaseUntil: new Date(now.getTime() + HQ_LEASE_MS).toISOString(),
+      ...(options.purpose === "prepare" ? { purpose: "prepare" } : {}),
     },
   };
   return { token, command: next };
@@ -174,7 +177,11 @@ export function buildHqCommand(input, actorId, options = {}) {
     const ref = taskByRef(text);
     const poste = ref && ref.poste.agents.includes(agent.id) ? ref.poste : posteForAgent(agent.id, text);
     posteFields.poste = poste ? { id: poste.id, name: poste.name } : null;
-    posteFields.risk = commandRisk(text);
+    posteFields.risk = commandRisk(text, input?.actions);
+  } else if (input?.actions != null) {
+    // Hors catalogue : les actions structurées déclarées s'appliquent quand même (refus par défaut).
+    const actions = parseDeclaredActions(input.actions);
+    posteFields.risk = { level: actions.some((action) => SENSITIVE_ACTIONS.includes(action)) ? RISK_CEO : "auto", categories: [], actions, declaredActions: actions };
   }
   return {
     id: options.id || newHqId(),
@@ -240,7 +247,7 @@ export function applyHqPatch(command, input, options = {}) {
   return next;
 }
 
-const IMPERSONATION = ["actorId", "role", "orgId", "validatorId", "createdBy", "readers", "permissions", "makeAdmin", "risk", "poste", "approvedBy"];
+const IMPERSONATION = ["actorId", "role", "orgId", "validatorId", "createdBy", "readers", "permissions", "makeAdmin", "risk", "poste", "approvedBy", "approvals", "approvedAs", "email", "ceoApprovers"];
 
 export function rejectImpersonation(input) {
   if (!input || typeof input !== "object") return;
@@ -309,6 +316,8 @@ function decideCompletionCore(command, input, options = {}) {
   try {
     rejectImpersonation(input);
     if (Object.hasOwn(input || {}, "ownerSlug")) fail(400, "Ce champ ne change pas le propriétaire.");
+    // Revue PR #21 : les actions déclarées sont fixées à la création ; on ne les réécrit pas ensuite.
+    if (Object.hasOwn(input || {}, "actions")) fail(400, "Les actions d'une commande se déclarent à sa création.");
   } catch (error) {
     return { http: error.status || 400, persist: false, body: { error: error.message } };
   }
@@ -316,15 +325,16 @@ function decideCompletionCore(command, input, options = {}) {
   if (!HQ_STATUSES.includes(status)) return { http: 400, persist: false, body: { error: "Statut inconnu." } };
   const writesResult = status === "done" || status === "failed" || Object.hasOwn(input || {}, "result") || Object.hasOwn(input || {}, "proof");
   // Postes autonomes : une commande qui touche l'argent, la production, les secrets, un envoi externe ou
-  // une publication ne se clôt « done » que par un humain. La machine la remet en awaiting_validation.
-  if (status === "done" && requiresCeoApproval(command) && options.human !== true && command.status !== "done") {
+  // une publication ne se clôt « done » que par le CEO (revue PR #21 : human: true ne suffit plus).
+  // La machine la remet en awaiting_validation.
+  if (status === "done" && requiresCeoApproval(command) && !isCeoApprover(options) && command.status !== "done") {
     return {
       http: 409,
       persist: false,
       body: {
         mode: "hq",
         outcome: "approval_required",
-        error: `Approbation du CEO requise (${command.risk.categories.join(", ")}) : passez la commande en awaiting_validation.`,
+        error: `Approbation du CEO requise (${(command.risk.actions || command.risk.categories || []).join(", ")}) : ${options.human === true ? "ce compte humain n'est pas le CEO" : "passez la commande en awaiting_validation"}.`,
         command: publicCommand(command),
       },
     };
@@ -435,6 +445,27 @@ export function decideClaim(command, options = {}) {
       persist: false,
       body: { mode: "hq", outcome: "held", command: visible },
     };
+  }
+
+  // Revue PR #21 (point 1) : le contrôle a lieu AVANT l'exécution. Une commande à risque ne se prend
+  // pas pour exécution tant que chaque action sensible déclarée n'a pas une approbation vivante du CEO.
+  // Exception explicite : purpose « prepare » donne un bail de préparation (brouillons, plan, commandes
+  // exactes) ; toute action sensible reste refusée par /authorize et la clôture done reste au CEO.
+  if (requiresCeoApproval(command) && options.purpose !== "prepare" && command.status !== "running") {
+    const missing = missingApprovals(command, now);
+    if (missing.length) {
+      return {
+        http: 409,
+        persist: false,
+        body: {
+          mode: "hq",
+          outcome: "approval_required",
+          error: `Approbation du CEO requise avant l'exécution (${missing.join(", ")}). Prise possible en préparation seulement (purpose « prepare »).`,
+          missing,
+          command: visible,
+        },
+      };
+    }
   }
 
   if (command.status === "running") {
@@ -628,4 +659,16 @@ export function sortCommands(commands) {
     .slice()
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
     .slice(0, HQ_LIST_LIMIT);
+}
+
+// Revue PR #21 : approbation du CEO liée à une action précise (voir authorize.js).
+export function decideApproveCommand(command, input, options = {}) {
+  return decideApprove(command, input, { ...options, now: clock(options) });
+}
+
+// Revue PR #21 : autorisation au moment de l'action, pour la seule tentative en cours (bail actif).
+export function decideAuthorizeCommand(command, input, options = {}) {
+  const now = clock(options);
+  const credentialOk = Boolean(command) && credentialMatches(command.claim, input?.attemptId, input?.claimToken) && leaseActive(command, now.getTime());
+  return decideAuthorize(command, input, { ...options, now }, credentialOk);
 }
