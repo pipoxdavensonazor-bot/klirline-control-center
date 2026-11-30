@@ -59,6 +59,7 @@ const actionLabel = {
   release: "Lever le gel",
 };
 
+let navOpen = false;
 let actorId = sessionStorage.getItem("klirline-actor") || "ceo";
 let view = sessionStorage.getItem("klirline-view") || "scope";
 let selectedTaskId = null;
@@ -219,7 +220,7 @@ function artifactHtml(task) {
   if (!artifact) return "";
   if (artifact.kind === "ranking") {
     const rows = artifact.rows.map((row) => `<tr><td>${escapeHtml(row.company)}</td><td>${escapeHtml(row.product)}</td><td>${row.score}</td><td>${escapeHtml(row.action)}</td></tr>`).join("");
-    return `<p>${escapeHtml(artifact.merged.join(" · "))}</p><table><thead><tr><th>Prospect</th><th>Produit</th><th>Score</th><th>Action</th></tr></thead><tbody>${rows}</tbody></table>`;
+    return `<p>${escapeHtml(artifact.merged.join(" · "))}</p><div class="table-wrap"><table><thead><tr><th>Prospect</th><th>Produit</th><th>Score</th><th>Action</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
   if (artifact.kind === "email" || artifact.kind === "content" || artifact.kind === "letter") {
     return `<p><strong>${escapeHtml(artifact.subject || artifact.channel || "")}</strong> ${artifact.to ? `→ ${escapeHtml(artifact.to)}` : ""}</p><pre>${escapeHtml(artifact.body)}</pre>`;
@@ -671,8 +672,14 @@ function render({ keepScroll = false } = {}) {
     const people = state.agents.filter((item) => item.department === department.id && item.id !== "ceo");
     return `<div class="dept">${escapeHtml(department.name)}</div>${people.map((item) => `<div><button data-agent="${item.id}" title="${escapeHtml(item.style)}">${item.icon} ${escapeHtml(item.name)}</button></div>`).join("")}`;
   }).join("");
-  app.innerHTML = `<div class="shell">
-    <aside class="sidebar">
+  document.body.classList.toggle("nav-locked", navOpen && window.innerWidth < 1100);
+  app.innerHTML = `<div class="shell${navOpen ? " nav-open" : ""}">
+    <header class="mobile-bar">
+      <button type="button" class="nav-toggle" aria-expanded="${navOpen ? "true" : "false"}" aria-controls="centre-sidebar">${navOpen ? "Fermer" : "Menu"}</button>
+      <span class="mobile-bar-brand">Klirline Office</span>
+    </header>
+    <button type="button" class="nav-backdrop" ${navOpen ? "" : "hidden"} aria-label="Fermer le menu"></button>
+    <aside class="sidebar" id="centre-sidebar">
       <img class="brand-mark" src="/klirline-office.png" alt="Klirline Office" />
       <p class="house-voice">${escapeHtml(state.company.officeVoice)}</p>
       <div class="priority">${escapeHtml(date)}<br />Priorité : ventes</div>
@@ -700,9 +707,18 @@ function render({ keepScroll = false } = {}) {
 }
 
 function bind() {
+  document.querySelector(".nav-toggle")?.addEventListener("click", () => {
+    navOpen = !navOpen;
+    render({ keepScroll: true });
+  });
+  document.querySelector(".nav-backdrop")?.addEventListener("click", () => {
+    navOpen = false;
+    render({ keepScroll: true });
+  });
   document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => {
     view = button.dataset.view;
     sessionStorage.setItem("klirline-view", view);
+    navOpen = false;
     error = "";
     hqError = "";
     render();
@@ -717,7 +733,7 @@ function bind() {
     load().catch(showLoadError);
   }));
   document.querySelectorAll("[data-task]").forEach((button) => button.addEventListener("click", () => { selectedTaskId = button.dataset.task; view = ["people", "platforms", "journal", "work"].includes(view) ? "queue" : view; error = ""; render(); }));
-  document.querySelectorAll("[data-agent]").forEach((button) => button.addEventListener("click", () => { selectedAgentId = button.dataset.agent; playbookBody = ""; view = "people"; render(); }));
+  document.querySelectorAll("[data-agent]").forEach((button) => button.addEventListener("click", () => { selectedAgentId = button.dataset.agent; playbookBody = ""; view = "people"; navOpen = false; render(); }));
   document.querySelectorAll("[data-book]").forEach((button) => button.addEventListener("click", () => openPlaybook(button.dataset.book, true)));
   document.querySelector("#actor")?.addEventListener("change", (event) => { actorId = event.target.value; sessionStorage.setItem("klirline-actor", actorId); load().catch(showLoadError); });
   document.querySelector("#reset")?.addEventListener("click", () => post("/api/reset", { actorId }));
@@ -962,3 +978,13 @@ function ensureHqPoll() {
 }
 
 load().catch(showLoadError);
+
+if (!window.__klirlineNavEscape) {
+  window.__klirlineNavEscape = true;
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && navOpen) {
+      navOpen = false;
+      render({ keepScroll: true });
+    }
+  });
+}
