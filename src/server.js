@@ -179,7 +179,7 @@ const server = http.createServer(async (req, res) => {
     if (!file.startsWith(publicDir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
       return send(res, 404, { error: "Introuvable" });
     }
-    const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
+    const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".webmanifest": "application/manifest+json; charset=utf-8", ".png": "image/png", ".json": "application/json; charset=utf-8" };
     return send(res, 200, fs.readFileSync(file), types[path.extname(file)] || "application/octet-stream");
   } catch (error) {
     return send(res, error.status || 500, { error: error.message || "Erreur" });

@@ -518,6 +518,9 @@ export default {
       if (!url.pathname.startsWith("/api/")) {
         const asset = await env.ASSETS.fetch(request);
         const headers = new Headers(asset.headers);
+        if (url.pathname.endsWith(".webmanifest") && asset.ok) {
+          headers.set("Content-Type", "application/manifest+json; charset=utf-8");
+        }
         headers.set("X-Content-Type-Options", "nosniff");
         headers.set("Referrer-Policy", "no-referrer");
         headers.set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
