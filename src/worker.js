@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { accessSettings, assertServiceRoute, identityFromAccess, verifyAccessJwt } from "./access.js";
 import { decide, execute, issueCommand, logCall } from "./engine.js";
 import { BACKUP_TABLES, authorizeBackup, openBackup, sealBackup } from "./hq/backup.js";
+import { BACKUP_EXPORT_LIMITS, assertBackupActor, assertBackupCsrf, backupAuditEntry, backupExportFilename, backupExportRateKey, isBackupExportPath, readBackupSecrets } from "./hq/backup-http.js";
 import { decideApproveCommand, decideAssign, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
 import { parseApproverEmails } from "./hq/authorize.js";
 import { auditFinish } from "./hq/audit.js";
@@ -11,7 +12,7 @@ import { runMissionOperation } from "./hq/missions.js";
 import { HQ_AUDIT_GUARDS, HQ_AUDIT_INSERT, HQ_AUDIT_SCHEMA, HQ_AUDIT_SELECT, HQ_INDEX, HQ_INSERT, HQ_MISSION_INDEX, HQ_MISSION_INSERT, HQ_MISSION_SCHEMA, HQ_MISSION_SELECT, HQ_MISSION_UPDATE, HQ_SCHEMA, HQ_SELECT, HQ_UPDATE, hqSelectBindings } from "./hq/sql.js";
 import { COMPANY } from "./policy.js";
 import { freshState } from "./fresh-state.js";
-import { API_LIMITS, RATE_OBJECT_NAME, nextWindow, rateKey } from "./limits.js";
+import { API_LIMITS, RATE_OBJECT_NAME, RATE_RETENTION_MS, nextWindow, rateKey } from "./limits.js";
 import { present } from "./present.js";
 import { probeProductSites } from "./product-sites.js";
 import { loadProspectSource } from "./prospect-feed.js";
@@ -144,8 +145,8 @@ export class CompanyState extends DurableObject {
     });
   }
 
-  // Lot 2 (B1/B2) : sauvegarde et restauration. Méthodes NON routées (aucune route HTTP) :
-  // appelables seulement par du code d'exploitation, pour un humain ceo avec justification.
+  // Lot 2 (B1/B2) : sauvegarde et restauration. L'export HTTP est limité à POST /api/admin/backup
+  // (humain ceo, même organisation). La restauration n'a aucune route HTTP en production.
   async hqBackupExport(identity, reason, keys) {
     const auth = authorizeBackup(identity, reason);
     const rows = {};
@@ -419,14 +420,14 @@ export class CompanyState extends DurableObject {
     );
   }
 
-  consume(key, now, maxRequests = API_LIMITS.maxRequests) {
+  consume(key, now, maxRequests = API_LIMITS.maxRequests, windowMs = API_LIMITS.windowMs) {
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS rate (key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL)",
     );
-    this.ctx.storage.sql.exec("DELETE FROM rate WHERE window_start < ?", now - API_LIMITS.windowMs);
+    this.ctx.storage.sql.exec("DELETE FROM rate WHERE window_start < ?", now - Math.max(windowMs, RATE_RETENTION_MS));
     const rows = this.ctx.storage.sql.exec("SELECT window_start, count FROM rate WHERE key = ?", key).toArray();
     const current = rows.length ? { windowStart: Number(rows[0].window_start), count: Number(rows[0].count) } : null;
-    const next = nextWindow(current, now, API_LIMITS.windowMs);
+    const next = nextWindow(current, now, windowMs);
     this.ctx.storage.sql.exec(
       "INSERT INTO rate (key, window_start, count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET window_start = excluded.window_start, count = excluded.count",
       key,
@@ -434,7 +435,7 @@ export class CompanyState extends DurableObject {
       next.count,
     );
     if (next.count <= maxRequests) return { allowed: true, retryAfter: 0 };
-    const retryAfter = Math.max(1, Math.ceil((next.windowStart + API_LIMITS.windowMs - now) / 1000));
+    const retryAfter = Math.max(1, Math.ceil((next.windowStart + windowMs - now) / 1000));
     return { allowed: false, retryAfter };
   }
 
@@ -535,6 +536,44 @@ export default {
       if (!emailLimit.allowed) return json(429, { error: "Trop de requêtes." }, { "Retry-After": String(emailLimit.retryAfter) });
 
       const company = env.COMPANY.get(env.COMPANY.idFromName(identity.orgId));
+
+      if (url.pathname.startsWith("/api/admin/")) {
+        if (!isBackupExportPath(url.pathname)) return json(404, { error: "Introuvable" });
+        try {
+          assertBackupCsrf(request, url);
+          assertBackupActor(identity);
+          const backupLimit = await limiter.consume(
+            backupExportRateKey(identity),
+            Date.now(),
+            BACKUP_EXPORT_LIMITS.maxRequests,
+            BACKUP_EXPORT_LIMITS.windowMs,
+          );
+          if (!backupLimit.allowed) {
+            company.hqAuditAppend(backupAuditEntry({ identity, status: 429 }));
+            return json(429, { error: "Trop de requêtes." }, { "Retry-After": String(backupLimit.retryAfter) });
+          }
+          const keys = readBackupSecrets(env);
+          const payload = await readJson(request);
+          const sealed = await company.hqBackupExport(identity, payload?.reason, keys);
+          const filename = backupExportFilename(sealed.manifest.orgId, sealed.manifest.exportedAt);
+          return new Response(JSON.stringify(sealed), {
+            status: 200,
+            headers: {
+              ...jsonHeaders,
+              "Content-Disposition": `attachment; filename="${filename}"`,
+            },
+          });
+        } catch (error) {
+          if (identity?.actorId && identity?.orgId && error.status) {
+            try {
+              company.hqAuditAppend(backupAuditEntry({ identity, status: error.status }));
+            } catch {
+              // L'échec du journal ne doit pas masquer le refus d'origine.
+            }
+          }
+          throw error;
+        }
+      }
 
       if (url.pathname.startsWith("/api/hq/")) {
         const payload = request.method === "GET" ? {} : await readJson(request);
