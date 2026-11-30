@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { accessSettings, assertServiceRoute, identityFromAccess, verifyAccessJwt } from "./access.js";
 import { decide, execute, issueCommand, logCall } from "./engine.js";
 import { BACKUP_TABLES, authorizeBackup, openBackup, sealBackup } from "./hq/backup.js";
-import { decideApproveCommand, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
+import { decideApproveCommand, decideAssign, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
 import { parseApproverEmails } from "./hq/authorize.js";
 import { auditFinish } from "./hq/audit.js";
 import { accessScopes, resolveServiceMachine } from "./hq/machine-auth.js";
@@ -329,6 +329,11 @@ export class CompanyState extends DurableObject {
 
   // Revue PR #21 : approbation CEO liée à l'action et autorisation au moment de l'action, chacune
   // lue, décidée et écrite avec son entrée d'audit dans une seule transaction (usage unique garanti).
+  // t146u (A3b) : réassignation ou délégation par un humain autorisé, transactionnelle avec l'audit.
+  hqAssign(id, input, options, audit) {
+    return this.hqDecide(id, (command) => decideAssign(command, input, options), audit);
+  }
+
   hqApprove(id, input, options, audit) {
     return this.hqDecide(id, (command) => decideApproveCommand(command, input, options), audit);
   }
@@ -476,6 +481,7 @@ export function hqDurableStore(company) {
     interrupt: (id, options, audit) => company.hqInterrupt(id, options, audit || null),
     complete: (id, input, options, audit) => company.hqComplete(id, input, options, audit || null),
     approve: (id, input, options, audit) => company.hqApprove(id, input, options, audit || null),
+    assign: (id, input, options, audit) => company.hqAssign(id, input, options, audit || null),
     authorize: (id, input, options, audit) => company.hqAuthorize(id, input, options, audit || null),
     missionList: () => company.hqMissionList(),
     missionGet: (id) => company.hqMissionGet(id),

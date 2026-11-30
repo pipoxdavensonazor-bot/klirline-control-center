@@ -12,7 +12,7 @@
 // - Le catalogue ne s'applique qu'à son organisation (cloisonnement SaaS).
 import { fold, rosterAgent } from "./roster.js";
 import { SENSITIVE_ACTIONS, actionsFromLegacy, parseDeclaredActions } from "./authorize.js";
-import { POSTES, POSTES_ORG, POSTES_VERSION } from "../internal/klirline/postes.js";
+import { CLAIM_DELEGATES, POSTES, POSTES_ORG, POSTES_VERSION } from "../internal/klirline/postes.js";
 
 export const RISK_AUTO = "auto";
 export const RISK_CEO = "approbation-ceo";
@@ -132,22 +132,70 @@ export function taskByRef(text) {
   return null;
 }
 
+// Test d'autonomie t146u (constat A0) : référence de routine sans ownerSlug. Sources lues :
+//   - « [id] » en tête du texte ;
+//   - idempotencyKey « routine:<id>:<date> » (forme des consignes des routines).
+// Une référence désigne une tâche si elle vaut son id, ou en est un préfixe aux tirets
+// (« tech-sante » → « tech-sante-sites »). Résultat : { match: {poste, task} } si une seule tâche est
+// désignée, { ambiguous: [tâches] } si plusieurs (triage comme avant), {} sinon.
+const ALL_TASKS = () => POSTES.flatMap((poste) => [...poste.tasks, ...(poste.openItems || [])].map((task) => ({ poste, task })));
+
+function refsOf(text, idempotencyKey) {
+  const refs = [];
+  const head = String(text || "").trim().match(/^\[([a-z0-9-]{3,64})\]/);
+  if (head) refs.push(head[1]);
+  const key = String(idempotencyKey || "").match(/^routine:([a-z0-9-]{3,64}):/);
+  if (key) refs.push(key[1]);
+  return refs;
+}
+
+function tasksForRef(ref) {
+  const exact = ALL_TASKS().filter((item) => item.task.id === ref);
+  if (exact.length) return exact;
+  if (ref.length < 4) return [];
+  return ALL_TASKS().filter((item) => item.task.id.startsWith(`${ref}-`));
+}
+
+export function resolveTaskRef(text, idempotencyKey) {
+  const found = new Map();
+  for (const ref of refsOf(text, idempotencyKey)) for (const item of tasksForRef(ref)) found.set(item.task.id, item);
+  const items = [...found.values()];
+  if (items.length === 1) return { match: items[0], candidates: items };
+  if (items.length > 1) return { ambiguous: items, candidates: items };
+  return { candidates: [] };
+}
+
+// Constat A3b : une machine ne prend qu'une commande de son poste, dont elle est propriétaire, ou
+// pour laquelle elle est déléguée (catalogue CLAIM_DELEGATES ou command.delegates posé par un humain).
+export function claimAllowed(command, actorId) {
+  const actor = String(actorId || "");
+  if (!actor) return false;
+  if (command.ownerSlug === actor) return true;
+  if ((command.delegates || []).includes(actor)) return true;
+  const poste = command.poste?.id ? posteById(command.poste.id) : null;
+  if (poste && poste.agents.includes(actor)) return true;
+  if (poste && CLAIM_DELEGATES.some((item) => item.actorId === actor && item.postes.includes(poste.id))) return true;
+  return false;
+}
+
 // Revue PR #21 (point 3) : risque = union (jamais intersection) de trois sources :
 //   1. actions structurées déclarées par l'auteur (champ « actions », liste fermée ACTION_CATEGORIES) ;
 //   2. catégories de la tâche du catalogue citée en [référence] ;
 //   3. mots-clés lus dans le texte (filet supplémentaire : ne peut que monter le risque).
 // risk.actions (catégories structurées) est ce que vérifient le claim, l'approbation et l'autorisation
 // au moment de l'action. Catégorie inconnue déclarée = 400 (parseDeclaredActions).
-export function commandRisk(text, declaredActions = []) {
+export function commandRisk(text, declaredActions = [], extraTasks = []) {
   const read = assessRisk(text);
   const ref = taskByRef(text);
-  const declared = ref ? ref.task.categories || [] : [];
+  // t146u : toute tâche désignée par une référence (même ambiguë) ne peut que relever le risque.
+  const tasks = [...(ref ? [ref.task] : []), ...extraTasks];
+  const declared = tasks.flatMap((task) => task.categories || []);
   const categories = RISK_CATEGORIES.filter((category) => read.categories.includes(category) || declared.includes(category));
   const structured = parseDeclaredActions(declaredActions);
   const actions = [...structured];
   for (const action of actionsFromLegacy(categories)) if (!actions.includes(action)) actions.push(action);
   const sensitive = actions.some((action) => SENSITIVE_ACTIONS.includes(action));
-  const level = sensitive || categories.length || ref?.task.risk === RISK_CEO ? RISK_CEO : RISK_AUTO;
+  const level = sensitive || categories.length || tasks.some((task) => task.risk === RISK_CEO) ? RISK_CEO : RISK_AUTO;
   return { level, categories, actions, declaredActions: structured, ...(ref ? { taskId: ref.task.id } : {}) };
 }
 

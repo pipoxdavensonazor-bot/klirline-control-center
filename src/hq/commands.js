@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DIVISIONS, fold, rosterAgent, routeCommand } from "./roster.js";
-import { RISK_CEO, catalogApplies, commandRisk, posteForAgent, routeByPoste, taskByRef } from "./postes.js";
+import { RISK_CEO, catalogApplies, claimAllowed, commandRisk, posteForAgent, resolveTaskRef, routeByPoste, taskByRef } from "./postes.js";
 import { SENSITIVE_ACTIONS, decideApprove, decideAuthorize, isCeoApprover, missingApprovals, parseDeclaredActions } from "./authorize.js";
 
 export const HQ_STATUSES = [
@@ -152,6 +152,8 @@ export function buildHqCommand(input, actorId, options = {}) {
   const requested = String(input?.ownerSlug ?? "").trim();
   let agent;
   let routedBy;
+  // t146u (A0) : référence de routine résolue par le catalogue (organisation du catalogue seulement).
+  const resolved = catalogApplies(options.orgId) ? resolveTaskRef(text, input?.idempotencyKey) : { candidates: [] };
   if (requested) {
     agent = rosterAgent(requested);
     if (!agent) fail(400, "Agent inconnu.");
@@ -160,6 +162,11 @@ export function buildHqCommand(input, actorId, options = {}) {
     const routed = routeCommand(text);
     agent = routed.agent;
     routedBy = routed.routedBy;
+    // Une référence non ambiguë à une tâche du catalogue l'emporte : poste et agent propriétaire.
+    if (resolved.match) {
+      agent = rosterAgent(resolved.match.poste.ownerSlug);
+      routedBy = "poste";
+    }
     // Postes autonomes : une commande sans mot-clé produit va au poste dont elle relève (finance,
     // administration, tech…) avant de tomber au triage. Seulement pour l'organisation du catalogue.
     if (routedBy === "triage" && catalogApplies(options.orgId)) {
@@ -174,10 +181,11 @@ export function buildHqCommand(input, actorId, options = {}) {
   // Poste et risque : calculés par le serveur, jamais fournis par le client.
   const posteFields = {};
   if (catalogApplies(options.orgId)) {
-    const ref = taskByRef(text);
+    const ref = resolved.match || taskByRef(text);
     const poste = ref && ref.poste.agents.includes(agent.id) ? ref.poste : posteForAgent(agent.id, text);
     posteFields.poste = poste ? { id: poste.id, name: poste.name } : null;
-    posteFields.risk = commandRisk(text, input?.actions);
+    posteFields.risk = commandRisk(text, input?.actions, resolved.candidates.map((item) => item.task));
+    if (resolved.match) posteFields.risk.taskId = resolved.match.task.id;
   } else if (input?.actions != null) {
     // Hors catalogue : les actions structurées déclarées s'appliquent quand même (refus par défaut).
     const actions = parseDeclaredActions(input.actions);
@@ -247,7 +255,7 @@ export function applyHqPatch(command, input, options = {}) {
   return next;
 }
 
-const IMPERSONATION = ["actorId", "role", "orgId", "validatorId", "createdBy", "readers", "permissions", "makeAdmin", "risk", "poste", "approvedBy", "approvals", "approvedAs", "email", "ceoApprovers"];
+const IMPERSONATION = ["actorId", "role", "orgId", "validatorId", "createdBy", "readers", "permissions", "makeAdmin", "risk", "poste", "approvedBy", "approvals", "approvedAs", "email", "ceoApprovers", "delegates", "reassignments"];
 
 export function rejectImpersonation(input) {
   if (!input || typeof input !== "object") return;
@@ -425,6 +433,17 @@ export function decideClaim(command, options = {}) {
   const nowMs = now.getTime();
   const note = options.note == null ? null : cleanNote(options.note, "La note est trop longue.");
   const visible = publicCommand(command);
+
+  // t146u (A3b) : cloisonnement entre postes, sur la route HQ (posteGuard). Une machine ne prend
+  // qu'une commande de son poste, dont elle est propriétaire ou pour laquelle elle est déléguée.
+  // 403 sans aucune modification. Les commandes hors catalogue (sans champ poste) ne sont pas concernées.
+  if (options.posteGuard === true && options.human !== true && Object.hasOwn(command, "poste") && !claimAllowed(command, options.actorId)) {
+    return {
+      http: 403,
+      persist: false,
+      body: { mode: "hq", outcome: "refused", error: "Cette commande relève d'un autre poste : seul son poste, son propriétaire ou un délégué la prend.", command: visible },
+    };
+  }
 
   if (CLOSED.has(command.status)) {
     return {
@@ -671,4 +690,35 @@ export function decideAuthorizeCommand(command, input, options = {}) {
   const now = clock(options);
   const credentialOk = Boolean(command) && credentialMatches(command.claim, input?.attemptId, input?.claimToken) && leaseActive(command, now.getTime());
   return decideAuthorize(command, input, { ...options, now }, credentialOk);
+}
+
+// t146u (A3b) : réassignation ou délégation par un humain autorisé (humain + portée review).
+// POST /api/hq/commands/:id/assign { ownerSlug?, delegate?, reason }. Hors bail et hors état terminal.
+// Le risque n'est jamais recalculé à la baisse : il est conservé tel quel.
+export function decideAssign(command, input, options = {}) {
+  if (!command) return { http: 404, persist: false, body: { error: "Commande introuvable" } };
+  const refuse = (http, error) => ({ http, persist: false, body: { mode: "hq", outcome: "refused", error } });
+  const reviewer = options.human === true && Array.isArray(options.scopes) && options.scopes.includes("review");
+  if (!reviewer) return refuse(403, "Seul un humain autorisé (portée review) réassigne ou délègue une commande.");
+  if (LEASED.has(command.status) || TERMINAL.has(command.status)) return refuse(409, "Réassignation impossible sous bail ou sur une commande terminée.");
+  const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
+  if (reason.length < OVERRIDE_MIN || reason.length > 500) return refuse(400, "Justification obligatoire (reason, 10 à 500 caractères).");
+  const ownerSlug = input?.ownerSlug == null ? null : String(input.ownerSlug).trim();
+  const delegate = input?.delegate == null ? null : String(input.delegate).trim();
+  if (!ownerSlug && !delegate) return refuse(400, "Indiquez ownerSlug ou delegate.");
+  const target = ownerSlug ? rosterAgent(ownerSlug) : null;
+  if (ownerSlug && !target) return refuse(400, "Agent inconnu.");
+  if (delegate && !/^[a-z0-9][a-z0-9-]{1,63}$/.test(delegate)) return refuse(400, "Délégué illisible.");
+  const at = clock(options).toISOString();
+  const next = { ...command, updatedAt: at };
+  if (target) {
+    Object.assign(next, { ownerSlug: target.id, ownerName: target.name, division: target.division, grokAgentName: target.grokAgentName, productUrl: target.productUrl });
+    if (Object.hasOwn(command, "poste")) {
+      const poste = posteForAgent(target.id, command.text);
+      next.poste = poste ? { id: poste.id, name: poste.name } : null;
+    }
+  }
+  if (delegate) next.delegates = [...new Set([...(command.delegates || []), delegate])].slice(-5);
+  next.reassignments = [...(command.reassignments || []), { actorId: String(options.actorId || ""), at, from: command.ownerSlug, to: next.ownerSlug, delegate: delegate || null, reason }].slice(-20);
+  return { http: 200, persist: true, command: next, body: { mode: "hq", outcome: "assigned", command: publicCommand(next) } };
 }

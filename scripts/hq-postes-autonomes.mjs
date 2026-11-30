@@ -15,7 +15,7 @@ const assert = (c, m) => { if (!c) throw new Error(m); };
 const NOW = new Date("2026-11-29T23:00:00.000Z");
 
 const CEO = { actorId: "ceo", scopes: ["work", "review"], human: true, orgId: "klirline" };
-const AGENT = { actorId: "office-klirline", scopes: ["work"], human: false, orgId: "klirline" };
+const AGENT = { actorId: "office-poll", scopes: ["work"], human: false, orgId: "klirline" }; // t146u A3b : poll délégué (CLAIM_DELEGATES)
 const NOSCOPE = { actorId: "lecteur", scopes: [], human: false, orgId: "klirline" };
 const ORG_B = { actorId: "ceo", scopes: ["work", "review"], human: true, orgId: "org-b" };
 

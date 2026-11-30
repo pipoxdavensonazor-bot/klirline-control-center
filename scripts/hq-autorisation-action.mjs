@@ -26,7 +26,7 @@ const LATER = new Date(NOW.getTime() + 25 * 3600 * 1000);
 
 const CEO = { actorId: "ceo", scopes: ["work", "review"], human: true, orgId: "klirline", email: "ceo@example.test" };
 const COO = { actorId: "coo", scopes: ["work", "review"], human: true, orgId: "klirline", email: "coo@example.test" };
-const AGENT = { actorId: "office-klirline", scopes: ["work"], human: false, orgId: "klirline" };
+const AGENT = { actorId: "office-poll", scopes: ["work"], human: false, orgId: "klirline" }; // t146u A3b : poll délégué (CLAIM_DELEGATES)
 const REVIEW_MACHINE = { actorId: "office-klirline", scopes: ["work", "review"], human: false, orgId: "klirline" };
 const ORG_B_CEO = { actorId: "ceo", scopes: ["work", "review"], human: true, orgId: "org-b" };
 const ORG_B_AGENT = { actorId: "office-klirline", scopes: ["work"], human: false, orgId: "org-b" };
@@ -300,6 +300,103 @@ test("A11", "Durable Object (Miniflare, SQLite local) : approbation CEO, autoris
   } finally {
     await mf.dispose();
   }
+});
+
+// ---------- Test d'autonomie t146u : constats A0 (routage par référence) et A3b (cloisonnement) ----------
+const OPS = { actorId: "ops-klirline", scopes: ["work"], human: false, orgId: "klirline" };
+const SANDBOX = { actorId: "sandbox-klirline", scopes: ["work"], human: false, orgId: "klirline" };
+const SOCIAL = { actorId: "klirline-social", scopes: ["work"], human: false, orgId: "klirline" };
+const UNKNOWN = { actorId: "machine-inconnue", scopes: ["work"], human: false, orgId: "klirline" };
+const HUMAN_NO_REVIEW = { actorId: "assistant", scopes: ["work"], human: true, orgId: "klirline" };
+const ORG_B_SOCIAL = { actorId: "klirline-social", scopes: ["work"], human: false, orgId: "org-b" };
+const HEALTH = "Contrôle quotidien de la santé des sites (lecture seule)";
+
+test("A12", "A0 : référence de routine sans ownerSlug → poste et agent propriétaire du catalogue (texte [id], clé routine:<id>:<date>, préfixe unique) ; ambigu ou inconnu → triage comme avant", async () => {
+  const store = memoryHqStore();
+  const cases = [
+    [{ text: HEALTH, idempotencyKey: "routine:tech-sante:2026-11-29" }, "ops-klirline", "tech-infra", "tech-sante-sites"],
+    [{ text: `[tech-sante-sites] ${HEALTH}` }, "ops-klirline", "tech-infra", "tech-sante-sites"],
+    [{ text: "[fin-003] Suivi FIN-003 du jour" }, "office-klirline", "finance", "fin-003-suivi"],
+    [{ text: "Point du jour", idempotencyKey: "routine:mkt-mesure:2026-11-29" }, "klirline-social", "marketing-social", null],
+  ];
+  for (const [body, owner, poste, taskId] of cases) {
+    const r = await call(store, CEO, "POST", "/api/hq/command", body);
+    const c = r.body.command;
+    assert(r.status === 201 && c.ownerSlug === owner && c.poste?.id === poste && c.routedBy === "poste", `${JSON.stringify(body)} → ${r.status} ${c?.ownerSlug} ${c?.poste?.id} ${c?.routedBy}`);
+    if (taskId) assert(c.risk.taskId === taskId && c.risk.level === "auto", `${taskId} : ${JSON.stringify(c.risk)}`);
+  }
+  const risky = await call(store, CEO, "POST", "/api/hq/command", { text: "Publication du jour", idempotencyKey: "routine:mkt-publication:2026-11-29" });
+  assert(risky.body.command.ownerSlug === "klirline-social" && risky.body.command.risk.level === "approbation-ceo", `référence à risque : ${JSON.stringify(risky.body.command.risk)}`);
+  // Négatifs : ambigu (préfixe partagé, ou deux références contradictoires) et inconnu → triage, risque jamais abaissé.
+  for (const body of [{ text: "[tech] Point technique" }, { text: "Point du matin", idempotencyKey: "routine:tech:2026-12-01" }, { text: "[tech-ci-pr] Point du soir", idempotencyKey: "routine:ven-pipeline:2026-12-01" }, { text: "Point", idempotencyKey: "routine:inexistante:2026-11-29" }, { text: "[tec] Point" }]) {
+    const r = await call(store, CEO, "POST", "/api/hq/command", body);
+    const c = r.body.command;
+    assert(c, `${JSON.stringify(body)} : ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+    assert(c.routedBy === "triage" && c.ownerSlug === "all-question", `${JSON.stringify(body)} devait aller au triage : ${c.ownerSlug} ${c.routedBy}`);
+  }
+  const ambiguous = (await call(store, CEO, "POST", "/api/hq/command", { text: "[tech] Point technique du soir" })).body.command;
+  assert(ambiguous.risk.level === "approbation-ceo", `ambigu : le risque des tâches candidates doit être retenu (${ambiguous.risk.level})`);
+  // ownerSlug explicite : inchangé (la référence ne l'écrase pas).
+  const explicit = (await call(store, CEO, "POST", "/api/hq/command", { text: `${HEALTH} (bac à sable)`, ownerSlug: "sandbox-klirline", idempotencyKey: "routine:tech-sante:2026-11-30" })).body.command;
+  assert(explicit.ownerSlug === "sandbox-klirline" && explicit.routedBy === "explicit", `explicite : ${explicit.ownerSlug} ${explicit.routedBy}`);
+  // Hors catalogue (org-b) : pas de routage par référence.
+  const orgB = (await call(store, ORG_B_CEO, "POST", "/api/hq/command", { text: `${HEALTH} B`, idempotencyKey: "routine:tech-sante:2026-12-02" })).body.command;
+  assert(orgB.routedBy !== "poste" && !orgB.poste, `org-b : ${orgB.routedBy}`);
+});
+
+test("A13", "A3b : claim cloisonné — propriétaire, agent du même poste, délégué catalogue (office-poll) et humain → OK ; agent d'un autre poste ou identité inconnue → 403 sans modification ; org-b non concernée", async () => {
+  const store = memoryHqStore();
+  const make = async () => (await create(store, CEO, HEALTH, { ownerSlug: "ops-klirline" })).body.command.id;
+  for (const who of [SOCIAL, UNKNOWN, REVIEW_MACHINE]) {
+    const id = await make();
+    const before = JSON.stringify((await call(store, CEO, "GET", `/api/hq/commands/${id}`)).body);
+    const r = await call(store, who, "POST", `/api/hq/commands/${id}/claim`, {});
+    const after = JSON.stringify((await call(store, CEO, "GET", `/api/hq/commands/${id}`)).body);
+    assert(r.status === 403 && r.body.outcome === "refused" && !r.body.claimToken, `${who.actorId} : ${r.status} ${r.body.outcome}`);
+    assert(before === after, `${who.actorId} : la commande a changé malgré le refus`);
+    const prepare = await call(store, who, "POST", `/api/hq/commands/${id}/claim`, { purpose: "prepare" });
+    assert(prepare.status === 403, `${who.actorId} prepare : ${prepare.status}`);
+  }
+  for (const who of [OPS, SANDBOX, AGENT, CEO, COO]) {
+    const r = await call(store, who, "POST", `/api/hq/commands/${await make()}/claim`, {});
+    assert(r.status === 200 && r.body.outcome === "issued" && r.body.claimToken, `${who.actorId} : ${r.status} ${r.body.outcome} ${r.body.error || ""}`);
+  }
+  const b = (await create(store, ORG_B_CEO, HEALTH, { ownerSlug: "ops-klirline" })).body.command.id;
+  const rb = await call(store, ORG_B_SOCIAL, "POST", `/api/hq/commands/${b}/claim`, {});
+  assert(rb.status === 200 && rb.body.outcome === "issued", `org-b hors catalogue : ${rb.status}`);
+});
+
+test("A14", "A3b : réassignation / délégation par un humain autorisé (route assign) ; machine, humain sans review, justification absente, bail en cours, agent inconnu → refus ; PATCH delegates refusé ; risque conservé", async () => {
+  const store = memoryHqStore();
+  const id = (await create(store, CEO, HEALTH, { ownerSlug: "ops-klirline" })).body.command.id;
+  const reason = "Réassignation de test locale (t146u).";
+  for (const [who, body, status] of [
+    [AGENT, { delegate: "klirline-social", reason }, 403],
+    [REVIEW_MACHINE, { delegate: "klirline-social", reason }, 403],
+    [HUMAN_NO_REVIEW, { delegate: "klirline-social", reason }, 403],
+    [COO, { delegate: "klirline-social" }, 400],
+    [COO, { ownerSlug: "agent-inexistant", reason }, 400],
+    [COO, { reason }, 400],
+  ]) {
+    const r = await call(store, who, "POST", `/api/hq/commands/${id}/assign`, body);
+    assert(r.status === status, `${who.actorId} ${JSON.stringify(body)} : ${r.status} attendu ${status}`);
+  }
+  const patch = await call(store, COO, "PATCH", `/api/hq/commands/${id}`, { delegates: ["klirline-social"] });
+  assert(patch.status >= 400, `PATCH delegates : ${patch.status}`);
+  assert((await call(store, SOCIAL, "POST", `/api/hq/commands/${id}/claim`, {})).status === 403, "avant délégation");
+  const delegated = await call(store, COO, "POST", `/api/hq/commands/${id}/assign`, { delegate: "klirline-social", reason });
+  assert(delegated.status === 200 && delegated.body.outcome === "assigned", `délégation : ${delegated.status}`);
+  const claimed = await call(store, SOCIAL, "POST", `/api/hq/commands/${id}/claim`, {});
+  assert(claimed.status === 200 && claimed.body.outcome === "issued", `délégué : ${claimed.status}`);
+  const busy = await call(store, COO, "POST", `/api/hq/commands/${id}/assign`, { ownerSlug: "klirline-social", reason });
+  assert(busy.status === 409, `sous bail : ${busy.status}`);
+  // Réassignation d'une commande à risque : le nouveau propriétaire prend la main, le risque n'est pas abaissé.
+  const risky = (await create(store, CEO, "Publier le post LinkedIn du lancement", { ownerSlug: "ops-klirline" })).body.command;
+  const moved = await call(store, CEO, "POST", `/api/hq/commands/${risky.id}/assign`, { ownerSlug: "klirline-social", reason });
+  assert(moved.status === 200 && moved.body.command.ownerSlug === "klirline-social" && moved.body.command.poste?.id === "marketing-social", `réassignation : ${moved.status} ${moved.body.command?.poste?.id}`);
+  assert(JSON.stringify(moved.body.command.risk) === JSON.stringify(risky.risk), "le risque a changé à la réassignation");
+  assert((await call(store, OPS, "POST", `/api/hq/commands/${risky.id}/claim`, { purpose: "prepare" })).status === 403, "ancien propriétaire encore autorisé");
+  assert((await call(store, SOCIAL, "POST", `/api/hq/commands/${risky.id}/claim`, { purpose: "prepare" })).status === 200, "nouveau propriétaire refusé");
 });
 
 let failed = 0;

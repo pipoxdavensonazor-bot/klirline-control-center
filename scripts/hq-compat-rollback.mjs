@@ -56,7 +56,7 @@ async function boot(version) {
   return mf;
 }
 const T0 = "2026-11-28T15:00:00.000Z";
-const A = { actor: "agent-a", scopes: ["work"] };
+const A = { actor: "sandbox-klirline", scopes: ["work"] }; // t146u A3b : agent du poste tech-infra (cloisonnement des claims)
 const COO = { actor: "coo", scopes: ["work", "review"], human: true };
 let mf;
 async function call(method, p, body, who = A, now = T0) {

@@ -216,3 +216,13 @@ export const POSTES = [
     gaps: ["Aucun connecteur courtier en lecture : suivi manuel. Skill de poste absent : voir skills/trading-suivi."],
   },
 ];
+
+// Cloisonnement entre postes (test d'autonomie t146u, constat A3b) : une identité machine ne prend
+// (claim) qu'une commande dont elle est propriétaire, de son poste (agents), ou d'un poste pour lequel
+// elle est EXPLICITEMENT déléguée ci-dessous (ou déléguée sur la commande par un humain, route assign).
+// office-poll : identité réelle du poll HQ (fiche HQ_MACHINE_IDENTITIES, portée work). C'est
+// aujourd'hui l'unique identité d'exécution du bot Office : elle est déléguée sur les 8 postes.
+// À réduire poste par poste quand chaque poste aura sa propre fiche machine (décision CEO).
+export const CLAIM_DELEGATES = Object.freeze([
+  Object.freeze({ actorId: "office-poll", postes: Object.freeze(["direction", "finance", "admin-conformite", "tech-infra", "ventes", "marketing-social", "redaction-publication", "trading"]), ref: "t146u-A3b" }),
+]);

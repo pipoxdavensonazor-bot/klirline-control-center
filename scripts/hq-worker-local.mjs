@@ -71,7 +71,7 @@ function options() {
       ]),
       ACCESS_SERVICE_CLIENT_IDS: `${serviceName},${"cd".repeat(16)}.access`,
       HQ_MACHINE_IDENTITIES: JSON.stringify([
-        { id: "executor-klirprospect", accessClientId: serviceName, actorId: "machine-klirprospect", orgId: "klirline", scopes: ["work"] },
+        { id: "executor-klirprospect", accessClientId: serviceName, actorId: "sandbox-klirline", orgId: "klirline", scopes: ["work"] },
         // I2 : une fiche machine ne porte plus « coo » ; la revue machine garde un acteur non humain.
         { id: "reviewer-only", accessClientId: `${"cd".repeat(16)}.access`, actorId: "ops-review", orgId: "klirline", scopes: ["review"] },
       ]),

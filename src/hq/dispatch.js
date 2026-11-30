@@ -44,7 +44,7 @@ const NO_SCOPE = { status: 403, body: { error: "Cette identité n'a pas ce droit
 // la réponse est 503 et rien n'a été écrit. Le balayage des baux (T13, sur lecture) journalise
 // chaque expiration dans sa propre transaction. Lecture du journal : humains seulement.
 // Méthode d'écriture du dépôt → nombre d'arguments métier ; auditBase est toujours passé en dernier.
-const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, approve: 3, authorize: 3, missionInsert: 1, missionOperate: 5 };
+const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, approve: 3, authorize: 3, assign: 3, missionInsert: 1, missionOperate: 5 };
 
 function auditingStore(store, base, sweepBase, state) {
   const tracked = { ...store };
@@ -241,7 +241,19 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
       now: clock,
       note: body?.note ?? body?.agentNote,
       purpose,
+      human,
+      posteGuard: true,
     });
+  }
+
+  // t146u (A3b) : POST /api/hq/commands/:id/assign { ownerSlug?, delegate?, reason } — humain + review.
+  const assignRoute = commandId(pathname, "/assign");
+  if (assignRoute) {
+    if (assignRoute.error) return assignRoute.error;
+    if (method !== "POST") return { status: 404, body: { error: "Introuvable" } };
+    if (human !== true || !allows(scopes, "review")) return { status: 403, body: { mode: "hq", outcome: "refused", error: "Seul un humain autorisé (portée review) réassigne ou délègue une commande." } };
+    if (!store.assign) return { status: 501, body: { error: "Réassignation indisponible sur ce dépôt." } };
+    return store.assign(assignRoute.id, body || {}, { actorId, now: clock, human, scopes });
   }
 
   // Revue PR #21 (points 2 et 4) : POST /api/hq/commands/:id/approve { category, action }.

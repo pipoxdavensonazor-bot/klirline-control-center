@@ -22,7 +22,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
 await mf.ready;
 
 const T0 = "2026-11-28T15:00:00.000Z";
-const A = { actor: "agent-a", scopes: ["work"] };
+const A = { actor: "sandbox-klirline", scopes: ["work"] }; // t146u A3b : agent du poste tech-infra (cloisonnement des claims)
 const COO = { actor: "coo", scopes: ["work", "review"], human: true };
 async function call(method, p, body, who = A, now = T0, org = "klirline") {
   const headers = { "content-type": "application/json", "x-actor": who.actor, "x-scopes": (who.scopes || []).join(","), "x-local-now": now, "x-org": org };
