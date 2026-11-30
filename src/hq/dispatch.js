@@ -5,6 +5,7 @@ import { canReadMission, createMission, isMissionId, presentMission } from "./mi
 import { rosterView } from "./roster.js";
 import { auditBase, auditFinish } from "./audit.js";
 import { SKILL_REGISTRY } from "./skills.js";
+import { catalogApplies, posteById, postesView } from "./postes.js";
 
 function present(command) {
   return publicCommand(command);
@@ -109,6 +110,20 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
   }
   if (method === "GET" && pathname === "/api/hq/skills") return { status: 200, body: { mode: "hq", skills: SKILL_REGISTRY } };
   if (method === "POST" && pathname.startsWith("/api/hq/skills")) return { status: 403, body: { error: "Une compétence ne s'active pas elle-même." } };
+  // Postes autonomes : lecture du catalogue. Contrôle serveur : humain ou portée work/review, et
+  // organisation du catalogue seulement (une autre organisation reçoit 404, sans contenu).
+  if (pathname === "/api/hq/postes" || pathname.startsWith("/api/hq/postes/")) {
+    if (method !== "GET") return { status: 405, body: { error: "Catalogue des postes en lecture seule." } };
+    if (human !== true && !writes(scopes)) return NO_SCOPE;
+    if (!catalogApplies(orgId)) return { status: 404, body: { error: "Catalogue introuvable" } };
+    if (store.sweep) await store.sweep(clock);
+    const view = postesView(await store.list({}));
+    if (pathname === "/api/hq/postes") return { status: 200, body: { mode: "hq", ...view } };
+    const id = pathname.slice("/api/hq/postes/".length);
+    const poste = posteById(id) ? view.postes.find((item) => item.id === id) : null;
+    if (!poste) return { status: 404, body: { error: "Poste introuvable" } };
+    return { status: 200, body: { mode: "hq", version: view.version, poste } };
+  }
   if (method === "GET" && pathname === "/api/hq/connections") return { status: 200, body: { mode: "hq", connections: CONNECTIONS } };
   if (method === "GET" && pathname === "/api/hq/clients") return { status: 200, body: { mode: "hq", clients: visibleClients(actorId, orgId) } };
   const clientMatch = pathname.match(/^\/api\/hq\/clients\/([^/]+)$/);
@@ -191,7 +206,7 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
   if (method === "POST" && pathname === "/api/hq/command") {
     if (!writes(scopes)) return NO_SCOPE;
     const idempotencyKey = normalizeIdempotencyKey(body?.idempotencyKey);
-    const command = buildHqCommand(body, actorId, { now: clock });
+    const command = buildHqCommand(body, actorId, { now: clock, orgId });
     if (!idempotencyKey) {
       await store.insert(command);
       return { status: 201, body: { mode: "hq", command: present(command) } };

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DIVISIONS, fold, rosterAgent, routeCommand } from "./roster.js";
+import { RISK_CEO, catalogApplies, commandRisk, posteForAgent, routeByPoste, taskByRef } from "./postes.js";
 
 export const HQ_STATUSES = [
   "pending",
@@ -156,8 +157,25 @@ export function buildHqCommand(input, actorId, options = {}) {
     const routed = routeCommand(text);
     agent = routed.agent;
     routedBy = routed.routedBy;
+    // Postes autonomes : une commande sans mot-clé produit va au poste dont elle relève (finance,
+    // administration, tech…) avant de tomber au triage. Seulement pour l'organisation du catalogue.
+    if (routedBy === "triage" && catalogApplies(options.orgId)) {
+      const byPoste = routeByPoste(text);
+      if (byPoste) {
+        agent = byPoste.agent;
+        routedBy = "poste";
+      }
+    }
   }
   const now = clock(options).toISOString();
+  // Poste et risque : calculés par le serveur, jamais fournis par le client.
+  const posteFields = {};
+  if (catalogApplies(options.orgId)) {
+    const ref = taskByRef(text);
+    const poste = ref && ref.poste.agents.includes(agent.id) ? ref.poste : posteForAgent(agent.id, text);
+    posteFields.poste = poste ? { id: poste.id, name: poste.name } : null;
+    posteFields.risk = commandRisk(text);
+  }
   return {
     id: options.id || newHqId(),
     text,
@@ -176,7 +194,12 @@ export function buildHqCommand(input, actorId, options = {}) {
     createdBy: String(actorId || ""),
     createdAt: now,
     updatedAt: now,
+    ...posteFields,
   };
+}
+
+export function requiresCeoApproval(command) {
+  return command?.risk?.level === RISK_CEO;
 }
 
 // T5 (banc phase 5) : clé d'idempotence fournie par l'auteur (corps idempotencyKey ou en-tête
@@ -217,7 +240,7 @@ export function applyHqPatch(command, input, options = {}) {
   return next;
 }
 
-const IMPERSONATION = ["actorId", "role", "orgId", "validatorId", "createdBy", "readers", "permissions", "makeAdmin"];
+const IMPERSONATION = ["actorId", "role", "orgId", "validatorId", "createdBy", "readers", "permissions", "makeAdmin", "risk", "poste", "approvedBy"];
 
 export function rejectImpersonation(input) {
   if (!input || typeof input !== "object") return;
@@ -247,6 +270,9 @@ function overrideReasonOf(input) {
 export function needsHumanOverride(command, input, options = {}) {
   if (!command || options.human !== true) return false;
   const status = String(input?.status || command.status).trim();
+  // Postes autonomes : clore « done » une commande à risque en attente de validation est l'approbation
+  // attendue du CEO, pas une dérogation.
+  if (requiresCeoApproval(command) && command.status === "awaiting_validation" && status === "done") return false;
   const credential = credentialMatches(command.claim, input?.attemptId, input?.claimToken);
   const writesResult = status === "done" || status === "failed" || Object.hasOwn(input || {}, "result") || Object.hasOwn(input || {}, "proof");
   if (LEASED.has(command.status) && !credential) return true;
@@ -289,6 +315,20 @@ function decideCompletionCore(command, input, options = {}) {
   const status = String(input?.status || command.status).trim();
   if (!HQ_STATUSES.includes(status)) return { http: 400, persist: false, body: { error: "Statut inconnu." } };
   const writesResult = status === "done" || status === "failed" || Object.hasOwn(input || {}, "result") || Object.hasOwn(input || {}, "proof");
+  // Postes autonomes : une commande qui touche l'argent, la production, les secrets, un envoi externe ou
+  // une publication ne se clôt « done » que par un humain. La machine la remet en awaiting_validation.
+  if (status === "done" && requiresCeoApproval(command) && options.human !== true && command.status !== "done") {
+    return {
+      http: 409,
+      persist: false,
+      body: {
+        mode: "hq",
+        outcome: "approval_required",
+        error: `Approbation du CEO requise (${command.risk.categories.join(", ")}) : passez la commande en awaiting_validation.`,
+        command: publicCommand(command),
+      },
+    };
+  }
   // T1 (banc phase 5) : une commande sous bail (dispatched/running) ne change que par la tentative
   // en cours (attemptId + claimToken) ou par un humain. Sans cela, un tiers pouvait la remettre en
   // pending puis la reprendre pendant que le titulaire travaillait encore.
@@ -357,6 +397,10 @@ function decideCompletionCore(command, input, options = {}) {
     const next = applyHqPatch(command, input, options);
     next.completedAttemptId = command.claim?.attemptId || null;
     next.completedTokenHash = command.claim?.tokenHash || null;
+    if (next.status === "done" && requiresCeoApproval(command) && options.human === true) {
+      next.approvedBy = String(options.actorId || "");
+      next.approvedAt = next.updatedAt;
+    }
     return { http: 200, persist: true, command: next, body: { mode: "hq", outcome: "completed", command: publicCommand(next) } };
   } catch (error) {
     return { http: error.status || 500, persist: false, body: { error: error.message } };
