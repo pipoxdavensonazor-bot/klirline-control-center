@@ -44,6 +44,8 @@ Aucune valeur n'est fournie dans le dépôt. Tant que `ACCESS_TEAM_DOMAIN`, `ACC
 | `ACCESS_AUD` | Balise d'audience (AUD) de l'application Access qui protège `centre.klirline.com` |
 | `ACCESS_ACCOUNTS` | JSON des comptes réellement autorisés |
 | `ACCESS_SERVICE_CLIENT_IDS` | Facultatif. CSV des Client ID publics (suffixe `.access`) autorisés à interroger le bureau. Jamais le Client Secret. |
+| `HQ_BACKUP_ENCRYPTION_KEY` | Facultatif jusqu'au premier export. 32 octets en hexadécimal (64 caractères). Chiffre le paquet `klirline.hq.backup/v1`. Ne pas l'écrire dans git. |
+| `HQ_BACKUP_AUTH_KEY` | Facultatif jusqu'au premier export. 32 octets en hexadécimal (64 caractères), distincte de la clé de chiffrement. Authentifie le manifeste. Ne pas l'écrire dans git. |
 
 Forme de `ACCESS_ACCOUNTS`, sans exemple réel :
 
@@ -76,6 +78,21 @@ Une fiche `HQ_MACHINE_IDENTITIES` ne remplace pas cette liste. Le Client ID doit
 ## Limites des routes
 
 Chaque route `/api/*` compte dans une fenêtre de 60 secondes et de 60 requêtes. La clé est l'adresse de connexion, puis le courriel vérifié pour les routes du dossier. Le poll machine compte à part, sous `service:hq-poll`. Le rôle et l'`orgId` n'entrent pas dans la clé. Un corps de plus de 32 Ko répond `413`. Un JSON illisible répond `400`. Un dépassement répond `429` avec `Retry-After`.
+
+L'export de sauvegarde (`POST /api/admin/backup`) a un quota supplémentaire : 3 requêtes par heure, par courriel et par organisation.
+
+## Sauvegarde HQ (export CEO)
+
+`POST /api/admin/backup` renvoie le paquet chiffré `klirline.hq.backup/v1` en téléchargement. La route est réservée, côté serveur, à un humain dont le rôle dans `ACCESS_ACCOUNTS` est `ceo`. Les jetons de service et les autres rôles sont refusés. L'objet durable ouvert est celui de l'`orgId` du compte : une organisation n'exporte pas les données d'une autre. La requête doit être un `POST` de la même origine (`Origin` obligatoire, `Sec-Fetch-Site: same-origin` s'il est présent). Les clés se lisent uniquement dans les secrets du Worker ; si elles manquent ou sont mal formées, la route répond `503` sans jamais exposer de valeur. Il n'existe pas de route HTTP de restauration en production. Le journal d'audit consigne l'acteur, l'organisation, l'action et l'empreinte du contenu, jamais les clés ni le chiffré.
+
+Ces deux secrets ne sont pas posés par cette livraison. Après revue, fusion et déploiement, un opérateur autorisé peut les créer hors dépôt :
+
+```bash
+npx wrangler secret put HQ_BACKUP_ENCRYPTION_KEY
+npx wrangler secret put HQ_BACKUP_AUTH_KEY
+```
+
+Le détail est dans `docs/hq-backup-export.md`.
 
 ## Limites connues
 

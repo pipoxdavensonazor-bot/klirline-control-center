@@ -86,7 +86,7 @@ else
     *) fail "sonde /api/hq/audit -> $c (attendu $([ "$CIBLE" = nouveau ] && echo 403 || echo 404))";;
   esac
   if [ "$CIBLE" = nouveau ]; then
-    for p in /api/hq/backup /api/hq/backup/export /api/hq/admin /api/hq/restore /api/hq/pitr; do
+    for p in /api/hq/backup /api/hq/backup/export /api/hq/admin /api/hq/restore /api/hq/pitr /api/admin/backup /api/admin/restore; do
       c=$(code -H @<(authh) "$BASE$p"); case "$c" in 404|405|403) pass "aucune route $p (-> $c)";; *) fail "route $p répond $c";; esac
     done
   fi
