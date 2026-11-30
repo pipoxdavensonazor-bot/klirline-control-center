@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { decideApproveCommand, decideAssign, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, findIdempotent, matchesFilter, sortCommands } from "./commands.js";
+import { decideApproveCommand, decideAssign, decideRejectCommand, decideRequestApprovalCommand, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, findIdempotent, matchesFilter, sortCommands } from "./commands.js";
 import { runMissionOperation } from "./missions.js";
 import { dataPath } from "../store.js";
 
@@ -128,6 +128,26 @@ export function fileHqStore() {
       const commands = readAll();
       const index = commands.findIndex((item) => item.id === id);
       const decision = decideApproveCommand(index < 0 ? null : commands[index], input, options);
+      if (decision.persist) {
+        commands[index] = decision.command;
+        writeAll(commands);
+      }
+      return { status: decision.http, body: decision.body };
+    },
+    async requestApproval(id, input, options) {
+      const commands = readAll();
+      const index = commands.findIndex((item) => item.id === id);
+      const decision = decideRequestApprovalCommand(index < 0 ? null : commands[index], input, options);
+      if (decision.persist) {
+        commands[index] = decision.command;
+        writeAll(commands);
+      }
+      return { status: decision.http, body: decision.body };
+    },
+    async reject(id, input, options) {
+      const commands = readAll();
+      const index = commands.findIndex((item) => item.id === id);
+      const decision = decideRejectCommand(index < 0 ? null : commands[index], input, options);
       if (decision.persist) {
         commands[index] = decision.command;
         writeAll(commands);

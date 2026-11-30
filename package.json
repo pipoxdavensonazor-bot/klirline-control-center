@@ -13,6 +13,7 @@
     "check:execution": "node scripts/hq-execution-provider.mjs",
     "check:postes": "node scripts/hq-postes-autonomes.mjs",
     "check:autorisation": "node scripts/hq-autorisation-action.mjs",
+    "check:bouton": "node scripts/hq-bouton-approbation.mjs",
     "check:identities": "node scripts/hq-identity-check.mjs --env",
     "check:identities:strict": "node scripts/hq-identity-check.mjs --env --strict",
     "stage": "node scripts/stage-assets.mjs",

@@ -6,6 +6,7 @@ import { rosterView } from "./roster.js";
 import { auditBase, auditFinish } from "./audit.js";
 import { SKILL_REGISTRY } from "./skills.js";
 import { catalogApplies, posteById, postesView } from "./postes.js";
+import { approverStatus } from "./authorize.js";
 
 function present(command) {
   return publicCommand(command);
@@ -44,7 +45,7 @@ const NO_SCOPE = { status: 403, body: { error: "Cette identité n'a pas ce droit
 // la réponse est 503 et rien n'a été écrit. Le balayage des baux (T13, sur lecture) journalise
 // chaque expiration dans sa propre transaction. Lecture du journal : humains seulement.
 // Méthode d'écriture du dépôt → nombre d'arguments métier ; auditBase est toujours passé en dernier.
-const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, approve: 3, authorize: 3, assign: 3, missionInsert: 1, missionOperate: 5 };
+const WRITE_METHODS = { insert: 1, insertIdempotent: 1, claim: 2, heartbeat: 3, interrupt: 2, complete: 3, approve: 3, authorize: 3, assign: 3, requestApproval: 3, reject: 3, missionInsert: 1, missionOperate: 5 };
 
 function auditingStore(store, base, sweepBase, state) {
   const tracked = { ...store };
@@ -101,6 +102,13 @@ export async function dispatchHq(store, request) {
 
 async function dispatchCore(store, { method, pathname, searchParams, body, actorId, now, scopes, human, orgId, email, ceoApprovers }) {
   const clock = now instanceof Date ? now : new Date();
+  // t148u : GET /api/hq/me — ce que le SERVEUR pense de la session (l'UI n'affiche le bouton
+  // d'approbation que si canApprove ; le contrôle réel reste sur /approve et /reject).
+  if (pathname === "/api/hq/me") {
+    if (method !== "GET") return { status: 405, body: { error: "Lecture seule." } };
+    const status = approverStatus({ human, actorId, email, ceoApprovers: Array.isArray(ceoApprovers) ? ceoApprovers : [] }, null, clock);
+    return { status: 200, body: { mode: "hq", actorId: String(actorId || ""), human: human === true, orgId: orgId || null, canApprove: status.ok === true } };
+  }
   if (method !== "GET" && body && typeof body === "object") {
     try {
       rejectImpersonation(body);
@@ -265,6 +273,27 @@ async function dispatchCore(store, { method, pathname, searchParams, body, actor
     if (human !== true) return { status: 403, body: { mode: "hq", outcome: "denied", error: "Seul un humain authentifié approuve une action sensible." } };
     if (!store.approve) return { status: 501, body: { error: "Approbation indisponible sur ce dépôt." } };
     return store.approve(approveRoute.id, body || {}, { actorId, now: clock, human, email, ceoApprovers: Array.isArray(ceoApprovers) ? ceoApprovers : [] });
+  }
+
+  // t148u : POST /api/hq/commands/:id/request-approval { attemptId, claimToken, category, action }.
+  // L'agent qui tient le bail (préparation comprise) décrit l'action exacte à faire approuver.
+  const requestRoute = commandId(pathname, "/request-approval");
+  if (requestRoute) {
+    if (requestRoute.error) return requestRoute.error;
+    if (method !== "POST") return { status: 404, body: { error: "Introuvable" } };
+    if (!allows(scopes, "work")) return NO_SCOPE;
+    if (!store.requestApproval) return { status: 501, body: { error: "Demande d'approbation indisponible sur ce dépôt." } };
+    return store.requestApproval(requestRoute.id, body || {}, { actorId, now: clock });
+  }
+
+  // t148u : POST /api/hq/commands/:id/reject { requestId, fingerprint, reason? } — mêmes droits que l'approbation.
+  const rejectRoute = commandId(pathname, "/reject");
+  if (rejectRoute) {
+    if (rejectRoute.error) return rejectRoute.error;
+    if (method !== "POST") return { status: 404, body: { error: "Introuvable" } };
+    if (human !== true) return { status: 403, body: { mode: "hq", outcome: "denied", error: "Seul un humain authentifié refuse une action sensible." } };
+    if (!store.reject) return { status: 501, body: { error: "Refus indisponible sur ce dépôt." } };
+    return store.reject(rejectRoute.id, body || {}, { actorId, now: clock, human, email, ceoApprovers: Array.isArray(ceoApprovers) ? ceoApprovers : [] });
   }
 
   // Revue PR #21 (point 1) : POST /api/hq/commands/:id/authorize { attemptId, claimToken, category, action }.

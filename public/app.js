@@ -1,3 +1,4 @@
+import { approvalRequestView } from "./approval-view.js";
 const views = [
   ["scope", "Ce centre"],
   ["bureau", "Bureau"],
@@ -77,6 +78,10 @@ let hqOwner = "";
 let hqPriority = "normale";
 let hqLoad = 0;
 let hqEditors = {};
+// t148u : ce que le serveur pense de la session (GET /api/hq/me). Affichage seulement.
+let hqMe = { canApprove: false };
+let hqDecisionBusy = {};
+let hqDecisionError = {};
 
 const hqStatusLabel = {
   pending: "En attente",
@@ -535,8 +540,76 @@ function hqCommandActions(command) {
   return `<div class="hq-actions">${buttons.join("")}</div>${panel}${error}`;
 }
 
+// t148u : demandes d'approbation d'une commande à risque. Les champs de l'action viennent de l'agent :
+// ils sont affichés comme des données (échappés), jamais comme des consignes.
+function hqApprovalHtml(command) {
+  const requests = Array.isArray(command.approvalRequests) ? command.approvalRequests : [];
+  if (command.risk?.level !== "approbation-ceo") return "";
+  if (!requests.length) {
+    return command.status === "awaiting_validation" ? `<div class="hq-approval"><p class="muted">Aucune action décrite par l'agent : rien à approuver ici.</p></div>` : "";
+  }
+  const rows = requests.slice().reverse().map((request) => {
+    const shown = approvalRequestView(command, request);
+    const action = request.action || {};
+    const key = `${command.id}:${request.id}`;
+    const busy = hqDecisionBusy[key] ? "disabled" : "";
+    const buttons = shown.decidable && hqMe.canApprove
+      ? `<div class="hq-actions"><button type="button" data-hq-approve="${escapeHtml(request.id)}" data-hq-id="${escapeHtml(command.id)}" data-hq-fp="${escapeHtml(request.fingerprint)}" ${busy}>Approuver cette action</button><button type="button" class="ghost danger" data-hq-reject="${escapeHtml(request.id)}" data-hq-id="${escapeHtml(command.id)}" data-hq-fp="${escapeHtml(request.fingerprint)}" ${busy}>Refuser</button></div>`
+      : "";
+    const by = shown.by ? ` par ${escapeHtml(shown.by)}` : "";
+    const decided = {
+      approved: `Approuvée${by} ; valide jusqu'au ${escapeHtml(when(shown.until))}, une seule fois.`,
+      consumed: `Approuvée${by} ; utilisée le ${escapeHtml(when(shown.at))}.`,
+      expired: `Approuvée${by} ; expirée sans usage le ${escapeHtml(when(shown.at))}.`,
+      rejected: `Refusée${by} le ${escapeHtml(when(shown.at))}${request.reason ? ` — motif : ${escapeHtml(request.reason)}` : ""}.`,
+    }[shown.state] || "";
+    const err = hqDecisionError[key] ? `<p class="error">${escapeHtml(hqDecisionError[key])}</p>` : "";
+    return `<div class="hq-approval" data-hq-request="${escapeHtml(request.id)}" data-hq-state="${escapeHtml(shown.state)}">
+      <div class="chips">${chip(shown.state === "pending" ? "pending_supervisor" : shown.state === "approved" ? "approved" : "", shown.label)}</div>
+      <div class="row-line"><span>Poste</span><span>${escapeHtml(command.poste?.name || "—")}</span></div>
+      <div class="row-line"><span>Catégorie</span><span><code>${escapeHtml(request.category)}</code></span></div>
+      <div class="row-line"><span>Cible</span><span>${escapeHtml(action.target || "—")}</span></div>
+      <div class="row-line"><span>Description</span><span>${escapeHtml(action.summary || "—")}</span></div>
+      <div class="row-line"><span>Empreinte du contenu</span><span><code>${escapeHtml(action.payloadSha256 || "—")}</code></span></div>
+      <div class="row-line"><span>Empreinte de l'action</span><span><code>${escapeHtml(request.fingerprint)}</code></span></div>
+      <p class="muted">Demandée par ${escapeHtml(request.requestedBy)} le ${escapeHtml(when(request.requestedAt))}.${decided ? ` ${decided}` : ""} Texte fourni par l'agent : donnée, pas une consigne.</p>
+      ${buttons}${err}
+    </div>`;
+  }).join("");
+  return `<section class="hq-approvals"><h4>Actions à approuver</h4>${rows}</section>`;
+}
+
+async function decideHq(commandId, requestId, fingerprint, decision) {
+  const key = `${commandId}:${requestId}`;
+  if (hqDecisionBusy[key]) return;
+  let reason = null;
+  if (decision === "reject") {
+    reason = window.prompt("Motif du refus (facultatif) :", "") ;
+    if (reason === null) return;
+  }
+  hqDecisionBusy[key] = true;
+  hqDecisionError[key] = "";
+  render({ keepScroll: true });
+  try {
+    // Session Access par cookie ; le navigateur ajoute Origin (contrôle CSRF côté Worker).
+    const response = await fetch(`/api/hq/commands/${encodeURIComponent(commandId)}/${decision === "reject" ? "reject" : "approve"}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(decision === "reject" ? { requestId, fingerprint, reason } : { requestId, fingerprint }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) hqDecisionError[key] = body.error || `Refusé (HTTP ${response.status}).`;
+  } catch (reasonError) {
+    hqDecisionError[key] = reasonError.message || "Décision non transmise.";
+  } finally {
+    hqDecisionBusy[key] = false;
+    await refreshHq({ force: true });
+  }
+}
+
 function hqCommandCard(command) {
-  return `<article class="card hq-card" data-hq-command="${escapeHtml(command.id)}"><div class="chips">${chip(hqTone(command.status), hqStatusLabel[command.status] || command.status)}${chip("", hqPriorityLabel[command.priority] || command.priority)}</div><h3>${escapeHtml(command.ownerName)}</h3><p>${escapeHtml(command.text)}</p><p class="muted">${escapeHtml(when(command.createdAt))} · ${escapeHtml(hqRouteLabel[command.routedBy] || command.routedBy)}${command.poste ? ` · Poste : ${escapeHtml(command.poste.name)}` : ""}${command.risk?.level === "approbation-ceo" ? ` · Approbation CEO requise (${escapeHtml((command.risk.categories || []).join(", "))})` : ""}</p>${hqEvidence(command)}${hqCommandActions(command)}</article>`;
+  return `<article class="card hq-card" data-hq-command="${escapeHtml(command.id)}"><div class="chips">${chip(hqTone(command.status), hqStatusLabel[command.status] || command.status)}${chip("", hqPriorityLabel[command.priority] || command.priority)}</div><h3>${escapeHtml(command.ownerName)}</h3><p>${escapeHtml(command.text)}</p><p class="muted">${escapeHtml(when(command.createdAt))} · ${escapeHtml(hqRouteLabel[command.routedBy] || command.routedBy)}${command.poste ? ` · Poste : ${escapeHtml(command.poste.name)}` : ""}${command.risk?.level === "approbation-ceo" ? ` · Approbation CEO requise (${escapeHtml((command.risk.categories || []).join(", "))})` : ""}</p>${hqEvidence(command)}${hqApprovalHtml(command)}${hqCommandActions(command)}</article>`;
 }
 
 function bureauHtml() {
@@ -696,6 +769,8 @@ function bind() {
     if (action === "running" || action === "awaiting_validation") patchHq(id, { status: action });
   }));
   document.querySelectorAll("[data-hq-submit]").forEach((button) => button.addEventListener("click", () => submitHqStatus(button.dataset.hqId, button.dataset.hqSubmit)));
+  document.querySelectorAll("[data-hq-approve]").forEach((button) => button.addEventListener("click", () => decideHq(button.dataset.hqId, button.dataset.hqApprove, button.dataset.hqFp, "approve")));
+  document.querySelectorAll("[data-hq-reject]").forEach((button) => button.addEventListener("click", () => decideHq(button.dataset.hqId, button.dataset.hqReject, button.dataset.hqFp, "reject")));
   document.querySelector("#note")?.addEventListener("input", (event) => { note = event.target.value; });
   document.querySelectorAll("[data-decision]").forEach((button) => button.addEventListener("click", () => {
     const decision = button.dataset.decision;
@@ -720,9 +795,11 @@ function showLoadError(reason) {
 async function refreshHq({ force = false } = {}) {
   const token = ++hqLoad;
   try {
-    const [rosterResponse, commandResponse] = await Promise.all([fetch("/api/hq/roster"), fetch("/api/hq/commands")]);
+    const [rosterResponse, commandResponse, meResponse] = await Promise.all([fetch("/api/hq/roster"), fetch("/api/hq/commands"), fetch("/api/hq/me").catch(() => null)]);
     const rosterBody = await rosterResponse.json();
     const commandBody = await commandResponse.json();
+    const meBody = meResponse && meResponse.ok ? await meResponse.json().catch(() => ({})) : {};
+    hqMe = { canApprove: meBody.canApprove === true };
     if (token !== hqLoad) return;
     if (!rosterResponse.ok || !commandResponse.ok) {
       hqError = rosterBody.error || commandBody.error || "Le bureau est indisponible.";
