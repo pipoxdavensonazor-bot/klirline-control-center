@@ -142,3 +142,10 @@ th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line
   .row-line { flex-direction: column; align-items: flex-start; }
   .lanes, .scope-grid, .hq-lanes { grid-template-columns: 1fr; }
 }
+
+/* t148u : demandes d'approbation d'une action sensible */
+.hq-approvals { margin-top: 12px; border-top: 1px solid rgba(0,0,0,.08); padding-top: 10px; }
+.hq-approvals h4 { margin: 0 0 8px; font-size: .95rem; }
+.hq-approval { border: 1px solid rgba(0,0,0,.1); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.hq-approval code { font-size: .78rem; word-break: break-all; }
+.hq-approval .row-line span:last-child { text-align: right; max-width: 70%; overflow-wrap: anywhere; }

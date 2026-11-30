@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DIVISIONS, fold, rosterAgent, routeCommand } from "./roster.js";
 import { RISK_CEO, catalogApplies, claimAllowed, commandRisk, posteForAgent, resolveTaskRef, routeByPoste, taskByRef } from "./postes.js";
-import { SENSITIVE_ACTIONS, decideApprove, decideAuthorize, isCeoApprover, missingApprovals, parseDeclaredActions } from "./authorize.js";
+import { SENSITIVE_ACTIONS, decideApprove, decideAuthorize, decideReject, decideRequestApproval, isCeoApprover, missingApprovals, parseDeclaredActions } from "./authorize.js";
 
 export const HQ_STATUSES = [
   "pending",
@@ -255,7 +255,7 @@ export function applyHqPatch(command, input, options = {}) {
   return next;
 }
 
-const IMPERSONATION = ["actorId", "role", "orgId", "validatorId", "createdBy", "readers", "permissions", "makeAdmin", "risk", "poste", "approvedBy", "approvals", "approvedAs", "email", "ceoApprovers", "delegates", "reassignments"];
+const IMPERSONATION = ["actorId", "role", "orgId", "validatorId", "createdBy", "readers", "permissions", "makeAdmin", "risk", "poste", "approvedBy", "approvals", "approvedAs", "email", "ceoApprovers", "delegates", "reassignments", "approvalRequests"];
 
 export function rejectImpersonation(input) {
   if (!input || typeof input !== "object") return;
@@ -683,6 +683,17 @@ export function sortCommands(commands) {
 // Revue PR #21 : approbation du CEO liée à une action précise (voir authorize.js).
 export function decideApproveCommand(command, input, options = {}) {
   return decideApprove(command, input, { ...options, now: clock(options) });
+}
+
+// t148u : demande d'approbation par la tentative en cours ; refus par le CEO depuis le Bureau.
+export function decideRequestApprovalCommand(command, input, options = {}) {
+  const now = clock(options);
+  const credentialOk = Boolean(command) && credentialMatches(command.claim, input?.attemptId, input?.claimToken) && leaseActive(command, now.getTime());
+  return decideRequestApproval(command, input, { ...options, now }, credentialOk);
+}
+
+export function decideRejectCommand(command, input, options = {}) {
+  return decideReject(command, input, { ...options, now: clock(options) });
 }
 
 // Revue PR #21 : autorisation au moment de l'action, pour la seule tentative en cours (bail actif).

@@ -106,6 +106,9 @@ jobs:
       - name: "hq-autorisation-action (revue PR #21 : refus avant action, approbation CEO liée et à usage unique, catégorie inconnue refusée)"
         run: node scripts/hq-autorisation-action.mjs
 
+      - name: "hq-bouton-approbation (t148u : demande d'action, approbation/refus CEO depuis le Bureau, CSRF same-origin, état affiché)"
+        run: node scripts/hq-bouton-approbation.mjs
+
       - name: "hq-compat-rollback (B3 : données du nouveau code relues par 45c701a, missions v2 bloquées)"
         run: node scripts/hq-compat-rollback.mjs
 

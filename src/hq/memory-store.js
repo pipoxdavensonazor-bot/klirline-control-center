@@ -1,4 +1,4 @@
-import { decideApproveCommand, decideAssign, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, findIdempotent, matchesFilter, sameIdempotentCommand, sortCommands } from "./commands.js";
+import { decideApproveCommand, decideAssign, decideRejectCommand, decideRequestApprovalCommand, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, findIdempotent, matchesFilter, sameIdempotentCommand, sortCommands } from "./commands.js";
 import { auditFinish } from "./audit.js";
 import { runMissionOperation } from "./missions.js";
 
@@ -109,6 +109,12 @@ export function memoryHqStore(seed = []) {
     },
     async approve(id, input, options, base) {
       return audited(base, () => commit(commands, id, decideApproveCommand(commands.find((command) => command.id === id) || null, input, options)), (response) => response);
+    },
+    async requestApproval(id, input, options, base) {
+      return audited(base, () => commit(commands, id, decideRequestApprovalCommand(commands.find((command) => command.id === id) || null, input, options)), (response) => response);
+    },
+    async reject(id, input, options, base) {
+      return audited(base, () => commit(commands, id, decideRejectCommand(commands.find((command) => command.id === id) || null, input, options)), (response) => response);
     },
     async authorize(id, input, options, base) {
       return audited(base, () => commit(commands, id, decideAuthorizeCommand(commands.find((command) => command.id === id) || null, input, options)), (response) => response);

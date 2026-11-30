@@ -24,6 +24,25 @@ export function payloadSha256(payload) {
   return createHash("sha256").update(text).digest("hex");
 }
 
+// t148u : demande d'approbation (préparation). Décrit l'action exacte pour le bouton du Bureau ;
+// ne donne aucun droit. Renvoie { id, fingerprint, status } ou lève ActionDenied.
+export async function requestApproval(transport, lease, category, action) {
+  if (!isKnownAction(category)) throw new ActionDenied(`Catégorie d'action inconnue (${String(category).slice(0, 40)}) : refus par défaut.`, { category });
+  if (typeof transport !== "function" || !lease?.commandId || !lease.attemptId || !lease.claimToken) {
+    throw new ActionDenied("Bail ou transport absent : refus par défaut.", { category });
+  }
+  const response = await transport("POST", `/api/hq/commands/${encodeURIComponent(lease.commandId)}/request-approval`, {
+    attemptId: lease.attemptId,
+    claimToken: lease.claimToken,
+    category,
+    action: action || {},
+  });
+  if (![200, 201].includes(response?.status) || !response?.body?.request) {
+    throw new ActionDenied(response?.body?.error || `Demande d'approbation refusée (HTTP ${response?.status}).`, { category, status: response?.status });
+  }
+  return response.body.request;
+}
+
 // Demande l'autorisation au Centre. Renvoie la réponse si autorisée, lève ActionDenied sinon.
 export async function authorizeAction(transport, lease, category, action) {
   if (!isKnownAction(category)) throw new ActionDenied(`Catégorie d'action inconnue (${String(category).slice(0, 40)}) : refus par défaut.`, { category });

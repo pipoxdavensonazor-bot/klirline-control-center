@@ -11,7 +11,7 @@
 // par status/collect. Toutes les règles (lecture avant écriture, isolation d'organisation, bail,
 // double exécution, validation humaine) restent appliquées côté serveur par le Worker.
 import { ExecutionError, OUTPUT_KINDS, registerProvider, stateFromMission } from "./provider.js";
-import { authorizeAction, runGuardedAction } from "./action-gate.js";
+import { authorizeAction, requestApproval, runGuardedAction } from "./action-gate.js";
 
 export const PROVIDER_ID = "grok-bot-poll";
 export const DELIVERABLE_MAX = 4000; // limite serveur actuelle (missions.js) ; non modifiée.
@@ -139,6 +139,11 @@ export function grokBotPollProvider({ transport, agentSlug = "office-klirline" }
     // droits, création de compte). Sans autorisation, l'outil n'est pas appelé (ActionDenied).
     async authorize(lease, category, action) {
       return authorizeAction(transport, lease, category, action);
+    },
+
+    // t148u : décrire l'action exacte à faire approuver par le CEO (bouton du Bureau).
+    async requestApproval(lease, category, action) {
+      return requestApproval(transport, lease, category, action);
     },
 
     async runSensitive(lease, category, action, execute) {

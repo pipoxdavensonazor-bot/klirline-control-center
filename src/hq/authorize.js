@@ -57,6 +57,9 @@ export const LEGACY_TO_ACTIONS = Object.freeze({
 
 export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
 export const APPROVALS_KEPT = 20;
+// Bouton d'approbation (t148u) : demandes d'approbation posées par l'agent (bail de préparation).
+export const APPROVAL_REQUESTS_KEPT = 20;
+const REQUEST_ID = /^areq-[0-9a-f-]{36}$/;
 
 export function isSensitive(category) {
   return SENSITIVE_ACTIONS.includes(category);
@@ -170,11 +173,26 @@ export function missingApprovals(command, now = new Date()) {
   return approvalGroups(command).filter((group) => !live.some((item) => group.members.includes(item.category))).map((group) => group.label);
 }
 
-// POST /api/hq/commands/:id/approve { category, action:{target, summary, payloadSha256} }
+// POST /api/hq/commands/:id/approve
+//   forme API   : { category, action:{target, summary, payloadSha256} }
+//   forme bouton: { requestId, fingerprint } — la catégorie et l'action viennent de la demande
+//   enregistrée par l'agent ; « fingerprint » est l'empreinte AFFICHÉE au CEO : si l'action a changé
+//   entre l'affichage et le clic, refus (409). Contrôles d'identité identiques dans les deux formes.
 export function decideApprove(command, input, options = {}) {
   if (!command) return { http: 404, persist: false, body: { error: "Commande introuvable" } };
   const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
   const refuse = (http, outcome, error) => ({ http, persist: false, body: { mode: "hq", outcome, error } });
+  let request = null;
+  if (input && Object.hasOwn(input, "requestId")) {
+    const found = findRequest(command, input);
+    if (found.error) {
+      // L'identité est vérifiée avant de dire si la demande existe ou a changé.
+      if (found.http !== 400 && !approverStatus(options, null, now).ok) return refuse(403, "denied", approverStatus(options, null, now).reason);
+      return refuse(found.http, "refused", found.error);
+    }
+    request = found.request;
+    input = { category: request.category, action: request.action };
+  }
   const category = String(input?.category || "").trim();
   if (!isKnownAction(category)) return refuse(400, "denied", "Catégorie d'action inconnue : refus par défaut.");
   if (!isSensitive(category)) return refuse(400, "not_required", "Cette catégorie ne demande pas d'approbation.");
@@ -205,6 +223,10 @@ export function decideApprove(command, input, options = {}) {
     consumedBy: null,
   };
   const next = { ...command, updatedAt: at, approvals: [...(command.approvals || []), approval].slice(-APPROVALS_KEPT) };
+  if (request) {
+    approval.requestId = request.id;
+    next.approvalRequests = command.approvalRequests.map((item) => (item.id === request.id ? { ...item, status: "approved", decidedAt: at, decidedBy: approval.approvedBy, approvalId: approval.id } : item));
+  }
   return { http: 201, persist: true, command: next, body: { mode: "hq", outcome: "approved", approval, missing: missingApprovals(next, now) } };
 }
 
@@ -239,4 +261,85 @@ export function decideAuthorize(command, input, options = {}, credentialOk) {
   const approvals = command.approvals.map((item) => (item.id === live.id ? { ...item, consumedAt: at, consumedBy: String(input?.attemptId || "") } : item));
   const next = { ...command, updatedAt: at, approvals };
   return { http: 200, persist: true, command: next, body: { mode: "hq", outcome: "authorized", authorized: true, required: true, category, approvalId: live.id, fingerprint } };
+}
+
+// ---------- Bouton d'approbation (t148u) ----------
+// Demande en attente désignée par son id ET par l'empreinte présentée au CEO.
+function findRequest(command, input) {
+  const requestId = String(input?.requestId || "");
+  if (!REQUEST_ID.test(requestId)) return { http: 400, error: "Demande d'approbation illisible." };
+  const request = (command.approvalRequests || []).find((item) => item.id === requestId);
+  if (!request) return { http: 404, error: "Demande d'approbation introuvable." };
+  if (request.status !== "pending") return { http: 409, error: `Demande déjà traitée (${request.status}).` };
+  if (String(input?.fingerprint || "") !== request.fingerprint) return { http: 409, error: "L'action affichée ne correspond plus à la demande : rechargez avant de décider." };
+  // Intégrité : l'empreinte enregistrée doit correspondre à l'action enregistrée.
+  let check;
+  try {
+    check = actionFingerprint(command.id, request.category, request.action);
+  } catch {
+    check = null;
+  }
+  if (check !== request.fingerprint) return { http: 409, error: "Demande incohérente : refus par défaut." };
+  return { request };
+}
+
+// POST /api/hq/commands/:id/request-approval { attemptId, claimToken, category, action }
+// Posée par l'agent qui détient le bail (y compris en préparation). Ne donne AUCUN droit : elle
+// décrit l'action exacte pour que le CEO l'approuve ou la refuse depuis le Bureau.
+export function decideRequestApproval(command, input, options = {}, credentialOk) {
+  if (!command) return { http: 404, persist: false, body: { error: "Commande introuvable" } };
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const refuse = (http, error) => ({ http, persist: false, body: { mode: "hq", outcome: "refused", error } });
+  const category = String(input?.category || "").trim();
+  if (!isKnownAction(category)) return refuse(400, "Catégorie d'action inconnue : refus par défaut.");
+  if (!isSensitive(category)) return refuse(400, "Cette catégorie ne demande pas d'approbation.");
+  if (!["dispatched", "running"].includes(command.status) || !credentialOk) return refuse(409, "Seule la tentative en cours (bail actif) demande une approbation.");
+  const declared = command.risk?.actions;
+  if (Array.isArray(declared) && !declared.includes(category)) return refuse(409, "Catégorie non déclarée pour cette commande.");
+  let fingerprint;
+  try {
+    fingerprint = actionFingerprint(command.id, category, input?.action);
+  } catch (error) {
+    return refuse(error.status || 400, error.message);
+  }
+  const open = (command.approvalRequests || []).find((item) => item.fingerprint === fingerprint && item.status === "pending");
+  if (open) return { http: 200, persist: false, body: { mode: "hq", outcome: "duplicate", request: open } };
+  const at = now.toISOString();
+  const request = {
+    id: `areq-${randomUUID()}`,
+    category,
+    action: canonicalAction(input?.action),
+    fingerprint,
+    requestedBy: String(options.actorId || ""),
+    attemptId: String(input?.attemptId || ""),
+    requestedAt: at,
+    status: "pending",
+    decidedAt: null,
+    decidedBy: null,
+    approvalId: null,
+    reason: null,
+  };
+  const next = { ...command, updatedAt: at, approvalRequests: [...(command.approvalRequests || []), request].slice(-APPROVAL_REQUESTS_KEPT) };
+  return { http: 201, persist: true, command: next, body: { mode: "hq", outcome: "requested", request } };
+}
+
+// POST /api/hq/commands/:id/reject { requestId, fingerprint, reason? } — mêmes droits que l'approbation.
+export function decideReject(command, input, options = {}) {
+  if (!command) return { http: 404, persist: false, body: { error: "Commande introuvable" } };
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const refuse = (http, outcome, error) => ({ http, persist: false, body: { mode: "hq", outcome, error } });
+  const found = findRequest(command, input);
+  if (found.error && found.http !== 409 && found.http !== 404) return refuse(found.http, "refused", found.error);
+  const approver = approverStatus(options, found.request?.category || null, now);
+  if (!approver.ok) return refuse(403, "denied", approver.reason);
+  if (found.error) return refuse(found.http, "refused", found.error);
+  if (["done", "failed", "cancelled"].includes(command.status)) return refuse(409, "refused", "Commande terminée : rien à refuser.");
+  const reason = input?.reason == null ? null : String(input.reason).trim().slice(0, 500) || null;
+  const at = now.toISOString();
+  const next = {
+    ...command,
+    updatedAt: at,
+    approvalRequests: command.approvalRequests.map((item) => (item.id === found.request.id ? { ...item, status: "rejected", decidedAt: at, decidedBy: String(options.actorId || ""), reason } : item)),
+  };
+  return { http: 200, persist: true, command: next, body: { mode: "hq", outcome: "rejected", request: next.approvalRequests.find((item) => item.id === found.request.id) } };
 }

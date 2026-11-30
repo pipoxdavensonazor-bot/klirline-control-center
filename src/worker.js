@@ -3,9 +3,10 @@ import { accessSettings, assertServiceRoute, identityFromAccess, verifyAccessJwt
 import { decide, execute, issueCommand, logCall } from "./engine.js";
 import { BACKUP_TABLES, authorizeBackup, openBackup, sealBackup } from "./hq/backup.js";
 import { BACKUP_EXPORT_LIMITS, assertBackupActor, assertBackupCsrf, backupAuditEntry, backupExportFilename, backupExportRateKey, isBackupExportPath, readBackupSecrets } from "./hq/backup-http.js";
-import { decideApproveCommand, decideAssign, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
+import { decideApproveCommand, decideAssign, decideRejectCommand, decideRequestApprovalCommand, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
 import { parseApproverEmails } from "./hq/authorize.js";
-import { auditFinish } from "./hq/audit.js";
+import { auditBase, auditFinish } from "./hq/audit.js";
+import { assertSameOriginPost, isDecisionPath } from "./hq/csrf.js";
 import { accessScopes, resolveServiceMachine } from "./hq/machine-auth.js";
 import { dispatchHq } from "./hq/dispatch.js";
 import { runMissionOperation } from "./hq/missions.js";
@@ -335,6 +336,15 @@ export class CompanyState extends DurableObject {
     return this.hqDecide(id, (command) => decideAssign(command, input, options), audit);
   }
 
+  // t148u : demande d'approbation (agent) et refus (CEO), transactionnels avec l'audit.
+  hqRequestApproval(id, input, options, audit) {
+    return this.hqDecide(id, (command) => decideRequestApprovalCommand(command, input, options), audit);
+  }
+
+  hqReject(id, input, options, audit) {
+    return this.hqDecide(id, (command) => decideRejectCommand(command, input, options), audit);
+  }
+
   hqApprove(id, input, options, audit) {
     return this.hqDecide(id, (command) => decideApproveCommand(command, input, options), audit);
   }
@@ -483,6 +493,8 @@ export function hqDurableStore(company) {
     complete: (id, input, options, audit) => company.hqComplete(id, input, options, audit || null),
     approve: (id, input, options, audit) => company.hqApprove(id, input, options, audit || null),
     assign: (id, input, options, audit) => company.hqAssign(id, input, options, audit || null),
+    requestApproval: (id, input, options, audit) => company.hqRequestApproval(id, input, options, audit || null),
+    reject: (id, input, options, audit) => company.hqReject(id, input, options, audit || null),
     authorize: (id, input, options, audit) => company.hqAuthorize(id, input, options, audit || null),
     missionList: () => company.hqMissionList(),
     missionGet: (id) => company.hqMissionGet(id),
@@ -576,6 +588,20 @@ export default {
       }
 
       if (url.pathname.startsWith("/api/hq/")) {
+        // t148u : approbation et refus depuis le Bureau = POST same-origin uniquement (CSRF).
+        // Refus journalisé ; rien n'est lu ni écrit sur la commande.
+        if (isDecisionPath(url.pathname)) {
+          try {
+            assertSameOriginPost(request, url);
+          } catch (error) {
+            try {
+              await company.hqAuditAppend(auditFinish(auditBase({ method: request.method, pathname: url.pathname, body: null, actorId: identity.actorId, scopes: identity.scopes, human: identity.human === true, orgId: identity.orgId, clock: new Date() }), { status: error.status || 403, body: { outcome: "csrf-refused", error: error.message } }));
+            } catch {
+              // L'échec du journal ne doit pas masquer le refus.
+            }
+            throw error;
+          }
+        }
         const payload = request.method === "GET" ? {} : await readJson(request);
         // T5 : l'en-tête Idempotency-Key vaut idempotencyKey ; deux valeurs différentes sont refusées.
         const headerKey = request.headers.get("Idempotency-Key");
