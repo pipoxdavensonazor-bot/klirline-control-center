@@ -1,6 +1,7 @@
 // Vue unique pour le dirigeant : capacité réelle, chaîne BWN, mode d'emploi.
 import { capacityReport } from "./capacity.js";
 import { BWN_STEPS } from "./bwn-chain.js";
+import { klirlineDraftSummary } from "./sourced-draft.js";
 
 export const GUIDE = Object.freeze([
   { id: "donner", title: "Donner une mission", text: "Dans l'onglet Bureau, écrivez l'ordre. Il devient une commande HQ. L'onglet des 34 postes reste une démonstration : il ne réveille personne." },
@@ -22,5 +23,6 @@ export function bureauReport() {
       rule: "Aucune étape ne marque l'article en ligne. La mise en ligne réelle n'est pas branchée.",
     },
     guide: GUIDE,
+    draft: klirlineDraftSummary(),
   };
 }

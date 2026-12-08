@@ -670,7 +670,9 @@ function realiteHtml() {
     <td>${escapeHtml(row.blockers?.[0] || row.ecart || "")}</td>
   </tr>`).join("");
   const guide = (bureau.guide || []).map((item) => `<article class="card"><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.text)}</p></article>`).join("");
-  return `<article class="card banner"><p><strong>Lecture réelle.</strong> ${counts.defini} fiches définies, ${counts.connecte} connectées, ${counts.teste} testées, ${counts.actif} actives, ${counts.bloque} bloquées. Une fiche n'est pas une exécution.</p></article>
+  const draft = bureau.draft;
+  const draftCard = draft ? `<article class="card"><h3>Brouillon consultable</h3><p>${escapeHtml(draft.title)}</p><p>Statut : ${escapeHtml(draft.status)}. Affirmations sourcées : ${draft.claims}. published : false.</p><p class="muted">${escapeHtml(draft.url || "")}</p></article>` : "";
+  return `${draftCard}<article class="card banner"><p><strong>Lecture réelle.</strong> ${counts.defini} fiches définies, ${counts.connecte} connectées, ${counts.teste} testées, ${counts.actif} actives, ${counts.bloque} bloquées. Une fiche n'est pas une exécution.</p></article>
   <article class="card"><h3>Pourquoi la chaîne ne travaille pas</h3><ul>${diagnosis}</ul></article>
   <article class="card"><h3>Black Wall News</h3><p>${escapeHtml(bureau.chain?.rule || "")}</p><ul>${steps}</ul><p class="muted">Destination de cette livraison : prévisualisation locale. Aucune mise en ligne n'est affichée.</p></article>
   <article class="card"><h3>Les 34 postes</h3><div class="table-wrap"><table class="capacity"><thead><tr><th>Poste</th><th>Responsable</th><th>État réel</th><th>Exécuteur</th><th>Dernière exécution</th><th>Blocage</th></tr></thead><tbody>${rows}</tbody></table></div></article>
