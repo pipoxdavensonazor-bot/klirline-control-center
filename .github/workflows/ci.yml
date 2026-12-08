@@ -109,6 +109,9 @@ jobs:
       - name: "hq-bouton-approbation (t148u : demande d'action, approbation/refus CEO depuis le Bureau, CSRF same-origin, état affiché)"
         run: node scripts/hq-bouton-approbation.mjs
 
+      - name: "hq-bureau-operatoire (capacité réelle des 34 postes, prévisualisation Black Wall News, panne, doublon, refus, reprise)"
+        run: node scripts/hq-bureau-operatoire.mjs
+
       - name: "hq-compat-rollback (B3 : données du nouveau code relues par 45c701a, missions v2 bloquées)"
         run: node scripts/hq-compat-rollback.mjs
 

@@ -17,6 +17,7 @@ import { HQ_INDEX, HQ_INSERT, HQ_SCHEMA, HQ_SELECT, HQ_UPDATE, hqSelectBindings 
 import { routeAccess } from "./routes.js";
 import { API_LIMITS, rateKey, take } from "./limits.js";
 import { readProspectFeed } from "./prospect-feed.js";
+import { capacityReport } from "./hq/capacity.js";
 
 const failures = [];
 const check = (condition, message) => {
@@ -25,6 +26,9 @@ const check = (condition, message) => {
 
 assertOrganization();
 check(agents.length === 34, `34 postes attendus, reçu ${agents.length}`);
+const capacity = capacityReport();
+check(capacity.matchesExpected && capacity.counts.defini === 34 && capacity.counts.connecte === 0 && capacity.counts.teste === 0 && capacity.counts.actif === 0 && capacity.counts.bloque === 34, "Les 34 postes restent des fiches : aucun n'est connecté, testé ou actif");
+check(capacity.rows.every((row) => row.executor === null && row.lastExecution === null), "Aucune fiche n'a d'exécution prouvée");
 
 for (const agent of agents) {
   const doc = skillDocument(agent);
@@ -412,6 +416,7 @@ check(!canViewAdminHub("coo") && !canViewAdminHub("pm-klirbuild") && !canViewAdm
 check(present(state, "ceo", []).adminHub === true, "Le bootstrap CEO ouvre le hub admin");
 check(present(state, "coo", []).adminHub === false, "Le bootstrap des autres postes ferme le hub admin");
 check(present(state, "ceo", []).platforms.length === 8, "Les huit plateformes simulées restent dans le bootstrap");
+check(present(state, "ceo", []).bureau?.capacity?.count === 34 && present(state, "ceo", []).bureau?.chain?.published === false, "Le bootstrap montre la capacité réelle et ne marque pas Black Wall News publié");
 
 check(routeAccess("/api/health", "GET") === "public" && routeAccess("/api/sites", "GET") === "public", "La santé et les sites restent publics");
 check(routeAccess("/api/sites", "POST") === "session", "Un autre verbe sur les sites reste une route de session");

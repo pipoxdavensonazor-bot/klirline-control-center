@@ -1,6 +1,7 @@
 import { actionsFor, briefing } from "./engine.js";
 import { DEPARTMENTS, agents, skillDocument } from "./org/index.js";
 import { COMPANY, PLATFORMS, canViewAdminHub } from "./policy.js";
+import { bureauReport } from "./hq/bureau.js";
 
 export function present(state, actorId, playbookList, accessMode = "demonstration") {
   return {
@@ -24,5 +25,6 @@ export function present(state, actorId, playbookList, accessMode = "demonstratio
     calls: state.calls,
     playbooks: playbookList,
     demonstration: state.demonstration,
+    bureau: bureauReport(),
   };
 }
