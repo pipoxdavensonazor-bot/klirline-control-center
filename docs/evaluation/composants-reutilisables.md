@@ -101,7 +101,27 @@ Le moteur qui décide reste `decideApprove` / `decideAuthorize`. Un futur heartb
 - Atelier Nord : configuration, note fictive et lecteurs distincts. Son dirigeant ne lit pas le brouillon Klirline. Le CEO Klirline ne lit pas la note d'Atelier Nord.
 - Une source `blackwallnews.com` est refusée pour Klirline.
 
-L'onglet Réalité montre le titre du brouillon et `published : false`. Il ne dit pas que l'article est en ligne.
+L'onglet Réalité ne présente plus ce fichier comme un dossier en cours. Le jeu figé reste la preuve `node scripts/hq-brouillon-source.mjs`.
+
+## Mandats, pas un personnel réveillé
+
+Deux pages publiques fixent le complément, sans nouveau poste :
+
+- [NIST AI RMF, GOVERN](https://airc.nist.gov/airmf-resources/playbook/govern/) : le dirigeant reste responsable des risques (GOVERN 2.3) et chaque niveau ne reçoit que le pouvoir de son rôle (GOVERN 3.2). [MAP 3.5](https://airc.nist.gov/airmf-resources/playbook/map/) demande que la supervision humaine soit définie avant qu'un système décide seul.
+- [IFCN, engagements](https://www.ifcncodeofprinciples.poynter.org/the-commitments) : une vérification nomme ses sources assez précisément pour être refaite, et une erreur se corrige. Un fragment cité ne tient pas lieu d'affirmation.
+
+Traduction dans le Centre, sans copier de prompt extérieur :
+
+| Décision | Poste déjà là | Complément |
+| --- | --- | --- |
+| Retenir une source autorisée | `analytics` | URL, date, contenu et empreinte lus à l'exécution |
+| Proposer le brouillon | `content` | Exécuteur HTTP séparé, qui ne publie pas |
+| Accepter ou bloquer | `chief-of-staff` | Chaque chiffre, date et sens de variation doit être dans la citation |
+| Mise en ligne, envoi, paiement, déploiement | `ceo` | Réservé. Aucune politique d'autonomie ne les accorde |
+
+Les autres métiers du dépôt restent les complémentaires de l'entreprise : ventes, clients, finance, sécurité. Ils ne sont pas branchés sur cette chaîne. Les catalogues Paperclip, Agency Agents, Aeon, CrewAI et Agency Swarm ne sont pas importés. `parallel-cli` n'était pas installé : ce n'est pas un rapport Parallel. Les deux pages ci-dessus ont été lues le 2026-12-08.
+
+La chaîne qui applique ces mandats est `node scripts/hq-chaine-bwn-reelle.mjs`. Sans `BWN_EXECUTOR_URL`, elle s'arrête et le dit. Aucune clé de modèle n'est dans le dépôt. L'exécuteur local est un extracteur de chiffres, pas un appel de modèle.
 
 ## Coûts
 

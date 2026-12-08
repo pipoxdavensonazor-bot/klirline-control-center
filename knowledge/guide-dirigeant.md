@@ -38,4 +38,6 @@ Vous pouvez arrêter le bureau, ou révoquer une politique. L'arrêt empêche la
 
 « Prévisualisation vérifiée » signifie que l'URL locale est celle qui a été autorisée et que l'empreinte correspond au texte approuvé.
 
-Cela ne veut pas dire que l'article est publié. Le champ publié reste faux tant qu'aucun connecteur de publication n'existe, et cette livraison n'en ajoute pas.
+Un dossier opérationnel est autre chose. Il existe seulement après une lecture réelle, un exécuteur joignable et une révision. L'onglet Réalité montre qui est intervenu et les empreintes. Le jeu figé de novembre 2026 reste un test : il n'est pas une activité autonome.
+
+Cela ne veut pas dire que l'article est en ligne. Le champ publié reste faux tant qu'aucun connecteur de mise en ligne n'existe, et cette livraison n'en ajoute pas. Les postes décident dans leur mandat : retenir une source, proposer un brouillon, accepter ou bloquer. La mise en ligne, l'envoi, le paiement et le déploiement restent au dirigeant.

@@ -655,12 +655,29 @@ function flagCell(on, yes, no) {
   return on ? yes : no;
 }
 
+function liveCard(live) {
+  if (!live) {
+    return `<article class="card"><h3>Dossier opérationnel</h3><p>Aucun dossier opérationnel enregistré. Les exemples figés restent des tests. Ils ne sont pas une activité du bureau.</p></article>`;
+  }
+  const status = live.status === "brouillon_revise" ? "Brouillon révisé" : "Bloqué";
+  const agents = (live.agents || []).map((agent) => `<li>${escapeHtml(agent.actorId)} — ${escapeHtml(agent.role)} — exécuté par ${escapeHtml(agent.executedBy || "")}${agent.kind ? ` (${escapeHtml(agent.kind)})` : ""}</li>`).join("");
+  const mandates = Object.entries(live.mandates || {}).map(([key, item]) => `<li>${escapeHtml(key)} : ${escapeHtml(item.actorId)} — ${escapeHtml(item.may)}</li>`).join("");
+  const proofs = (live.events || []).map((event) => {
+    const proof = event.proof || {};
+    const bits = [event.type, event.actorId, proof.sha256, proof.requestSha256, proof.responseSha256, proof.provider, proof.model, proof.kind, proof.executedBy, proof.error].filter(Boolean);
+    return `<li>${escapeHtml(bits.join(" — "))}</li>`;
+  }).join("");
+  const sentences = (live.sentences || []).map((sentence) => `<p>${escapeHtml(sentence)}</p>`).join("");
+  const extractor = (live.agents || []).some((agent) => agent.kind === "extracteur");
+  return `<article class="card"><h3>Dossier opérationnel</h3><p>${escapeHtml(live.topic || "")}</p><p>Statut : ${escapeHtml(status)}. Mise en ligne : non.</p>${extractor ? `<p>Extracteur connecté par HTTP. Aucun modèle n'a été appelé.</p>` : ""}<p class="muted">${escapeHtml(live.source?.url || "")}</p><p class="muted">Lu le ${escapeHtml(live.source?.retrievedAt || "")}. Empreinte ${escapeHtml(live.source?.sha256 || "")}.</p>${sentences}<h4>Mandats</h4><ul>${mandates}</ul><h4>Intervenants de ce dossier</h4><ul>${agents}</ul><h4>Preuves</h4><ul>${proofs}</ul><p class="muted">Les exemples figés restent des tests. Ils ne sont pas ce dossier.</p></article>`;
+}
+
 function realiteHtml() {
   const bureau = state.bureau;
   if (!bureau?.capacity) return `<article class="card"><p>La capacité réelle n'est pas dans cette réponse. Relancez le centre local.</p></article>`;
   const counts = bureau.capacity.counts;
   const diagnosis = (bureau.capacity.diagnosis || []).map((line) => `<li>${escapeHtml(line)}</li>`).join("");
-  const steps = (bureau.chain?.steps || []).map((step) => `<li>${escapeHtml(step)} — prévue. Cette page n'a aucune preuve d'exécution.</li>`).join("");
+  const steps = (bureau.chain?.steps || []).map((step) => `<li>${escapeHtml(step)} — prévue. Cette liste n'est pas une preuve d'exécution.</li>`).join("");
   const rows = bureau.capacity.rows.map((row) => `<tr>
     <td>${escapeHtml(row.name)}<br /><span class="muted">${escapeHtml(row.title)}</span></td>
     <td>${escapeHtml(row.reportsToName || "—")}</td>
@@ -670,10 +687,8 @@ function realiteHtml() {
     <td>${escapeHtml(row.blockers?.[0] || row.ecart || "")}</td>
   </tr>`).join("");
   const guide = (bureau.guide || []).map((item) => `<article class="card"><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.text)}</p></article>`).join("");
-  const draft = bureau.draft;
-  const draftCard = draft ? `<article class="card"><h3>Brouillon consultable</h3><p>${escapeHtml(draft.title)}</p><p>Statut : ${escapeHtml(draft.status)}. Affirmations sourcées : ${draft.claims}. published : false.</p><p class="muted">${escapeHtml(draft.url || "")}</p></article>` : "";
-  return `${draftCard}<article class="card banner"><p><strong>Lecture réelle.</strong> ${counts.defini} fiches définies, ${counts.connecte} connectées, ${counts.teste} testées, ${counts.actif} actives, ${counts.bloque} bloquées. Une fiche n'est pas une exécution.</p></article>
-  <article class="card"><h3>Pourquoi la chaîne ne travaille pas</h3><ul>${diagnosis}</ul></article>
+  return `${liveCard(bureau.live)}<article class="card banner"><p><strong>Lecture réelle.</strong> ${counts.defini} fiches définies, ${counts.connecte} connectées, ${counts.teste} testées, ${counts.actif} actives, ${counts.bloque} bloquées. Une fiche n'est pas une exécution.</p></article>
+  <article class="card"><h3>Pourquoi les 34 fiches ne travaillent pas</h3><ul>${diagnosis}</ul></article>
   <article class="card"><h3>Black Wall News</h3><p>${escapeHtml(bureau.chain?.rule || "")}</p><ul>${steps}</ul><p class="muted">Destination de cette livraison : prévisualisation locale. Aucune mise en ligne n'est affichée.</p></article>
   <article class="card"><h3>Les 34 postes</h3><div class="table-wrap"><table class="capacity"><thead><tr><th>Poste</th><th>Responsable</th><th>État réel</th><th>Exécuteur</th><th>Dernière exécution</th><th>Blocage</th></tr></thead><tbody>${rows}</tbody></table></div></article>
   <div class="grid">${guide}</div>`;

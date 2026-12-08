@@ -72,7 +72,7 @@ export function capacityReport() {
       "Le roster HQ (15 noms, dont Black Wall News) est une autre liste. Un nom Grok n'est pas un exécuteur connecté.",
       "Les tâches des 8 postes HQ ont une cadence cron, mais rien dans le processus ne l'arme.",
       "La seule identité machine qui peut prendre une commande HQ est office-poll, par délégation. Elle ne publie pas.",
-      "La chaîne Black Wall News s'arrête donc avant la veille : personne n'est réveillé, et la publication n'a pas de destination branchée.",
+      "Les 34 fiches ne lancent pas la veille. Une exécution Black Wall News n'existe que si un exécuteur HTTP répond au moment de la demande, et la mise en ligne reste sans destination.",
       "Le moteur de démonstration sait faire valider un dossier fictif. Ce n'est pas une exécution, et ce n'est pas une preuve de publication.",
     ],
   };

@@ -1,4 +1,4 @@
-// Recherche déposée, phrases sourcées, révision, brouillon consultable.
+// Jeu de test figé. La chaîne opérationnelle ne le relit pas et ne le présente pas comme une activité.
 // Aucune mise en ligne. Le texte du brouillon est produit ici, pas par un modèle.
 // Les extraits StatCan ont été lus le 2026-12-08. Ils ne sont pas regénérés au runtime.
 import { companyById } from "./companies.js";
