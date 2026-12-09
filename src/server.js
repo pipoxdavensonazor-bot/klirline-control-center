@@ -3,7 +3,9 @@ import http from "node:http";
 import path from "node:path";
 import { decide, execute, issueCommand, logCall } from "./engine.js";
 import { dispatchHq } from "./hq/dispatch.js";
-import { authenticateLocalHuman, authenticateMachine } from "./hq/machine-auth.js";
+import { authenticateLocalHuman, authenticateMachine, localSession } from "./hq/machine-auth.js";
+import { handleBwn } from "./hq/bwn-http.js";
+import { liveSummary } from "./hq/bwn-store.js";
 import { fileHqStore } from "./hq/file-store.js";
 import { agents, assertOrganization } from "./org/index.js";
 import { COMPANY } from "./policy.js";
@@ -39,7 +41,9 @@ function readPlaybook(id) {
 }
 
 function view(state, actorId) {
-  return present(state, actorId, playbooks(), "demonstration");
+  const body = present(state, actorId, playbooks(), "demonstration");
+  body.bureau = { ...body.bureau, live: liveSummary(process.env) };
+  return body;
 }
 
 function send(res, status, body, type = "application/json; charset=utf-8", extra = {}) {
@@ -120,6 +124,15 @@ const server = http.createServer(async (req, res) => {
       const body = readPlaybook(id);
       if (!body) return send(res, 404, { error: "Playbook introuvable" });
       return send(res, 200, { id, body });
+    }
+    if (url.pathname.startsWith("/api/hq/bwn")) {
+      const session = localSession(req.headers.authorization, process.env);
+      if (!session) {
+        return send(res, 401, { error: "Identité machine manquante. Un rôle annoncé par le navigateur n'est pas accepté." });
+      }
+      const payload = req.method === "GET" ? {} : await readBody(req);
+      const result = await handleBwn({ method: req.method, pathname: url.pathname, body: payload, session, env: process.env });
+      return send(res, result.status, result.body);
     }
     if (url.pathname.startsWith("/api/hq/")) {
       const localHuman = authenticateLocalHuman(req.headers.authorization, process.env);

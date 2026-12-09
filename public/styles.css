@@ -288,6 +288,9 @@ h1 { margin: 0; font-size: 28px; line-height: 1.1; }
 .error { background: #fdecec; border: 1px solid #f0c6c6; color: var(--danger); padding: 10px 12px; border-radius: 10px; overflow-wrap: anywhere; }
 pre, .script { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-family: inherit; background: #f7f1e7; border-radius: 12px; padding: 12px; max-width: 100%; overflow-x: auto; }
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+table.capacity { min-width: 720px; }
+table.capacity td { font-size: 14px; }
+.table-wrap table { min-width: 720px; }
 table { width: 100%; border-collapse: collapse; min-width: 0; }
 th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
 .doc h1 { font-size: 28px; }

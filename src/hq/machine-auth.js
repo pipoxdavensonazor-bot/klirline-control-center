@@ -130,3 +130,44 @@ export function accessScopes(actorId) {
   if (actorId === "ceo" || actorId === "coo" || actorId === "chief-of-staff") return ["work", "review"];
   return ["work"];
 }
+
+function listedHumans(env) {
+  if (!env.HQ_LOCAL_HUMANS) return [];
+  try {
+    const parsed = JSON.parse(String(env.HQ_LOCAL_HUMANS));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function orgIdOf(value) {
+  try {
+    return orgObjectName(String(value || ""));
+  } catch {
+    return "";
+  }
+}
+
+// Session locale du serveur de démonstration : l'organisation vient de la fiche, pas du navigateur.
+export function localSession(authorizationHeader, env = {}) {
+  const token = bearer(authorizationHeader);
+  if (!token) return null;
+  const human = listedHumans(env).find((item) => item && item.id && item.token && humanRole(item.actorId) && sameSecret(item.token, token));
+  if (human) {
+    const actorId = String(human.actorId).trim().toLowerCase();
+    return { id: String(human.id), actorId, human: true, scopes: accessScopes(actorId), orgId: orgIdOf(human.orgId) };
+  }
+  const machines = machineIdentities(env).filter((item) => item.token && sameSecret(item.token, token));
+  if (machines.length !== 1) return null;
+  const match = machines[0];
+  if (humanRole(match.actorId)) return null;
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(String(match.actorId || ""))) return null;
+  return {
+    id: String(match.id),
+    actorId: String(match.actorId),
+    human: false,
+    scopes: Array.isArray(match.scopes) ? match.scopes.map(String) : [],
+    orgId: orgIdOf(match.orgId),
+  };
+}

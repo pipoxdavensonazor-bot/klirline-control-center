@@ -110,6 +110,10 @@ Le détail est dans `docs/hq-backup-export.md`.
 
 L'onglet Bureau enregistre des commandes hors du jeu des 34 postes. `POST /api/command` reste la démonstration. Le détail pour Office Klirline est dans `knowledge/hq-bureau.md`.
 
+L'onglet Réalité lit les 34 fiches et dit, pour chacune, si un exécuteur est vraiment branché. Aujourd'hui elles sont définies et bloquées : aucun outil n'est appelé. Le parcours Black Wall News de cette livraison s'arrête à une prévisualisation locale (`http://127.0.0.1/preview/bwn/`). Il ne publie pas. Le mode d'emploi du dirigeant est dans `knowledge/guide-dirigeant.md`. La preuve du parcours est `node scripts/hq-bureau-operatoire.mjs`.
+
+La comparaison avec Paperclip, Agency Agents, Aeon, CrewAI Skills et Agency Swarm est dans `docs/evaluation/composants-reutilisables.md`. Le fichier `knowledge/brouillons/bwn-epa-novembre-2026.md` est un exemple figé, utilisé par `node scripts/hq-brouillon-source.mjs`. Ce n'est pas une activité du bureau. La chaîne qui lit une source au moment de l'exécution est `node scripts/hq-chaine-bwn-reelle.mjs`. Elle ne met rien en ligne.
+
 Office lit la file, distribue vers l'agent Grok nommé par `grokAgentName`, puis renvoie le statut. Le Worker n'appelle aucun agent. Un claim sur la même commande ne lance qu'une exécution : le second appel, pendant le bail, ne reçoit pas le jeton. Clore (`done`) exige un résultat, une preuve ou une note. Le détail est dans `knowledge/hq-bureau.md`.
 
 Dans l'onglet Bureau, les cartes En cours et Bloqué envoient le même PATCH depuis le navigateur déjà authentifié. La colonne Fait affiche la preuve. Aucun jeton de service n'est ajouté.
