@@ -1,8 +1,11 @@
 // Politiques d'autonomie révocables. Elles ne remplacent pas l'approbation CEO
 // d'une publication, d'un envoi, d'un paiement ou d'un déploiement.
 // Arrêt global, quota, et reprise sans rejouer une action déjà consommée.
+import { SAFE_ACTIONS } from "./authorize.js";
 
 const FORBIDDEN = new Set(["publish", "send_external", "payment", "trading_order", "deploy", "merge", "push", "secret_change", "data_restore"]);
+
+export const OFFICE_QUOTA = 24;
 
 function fail(status, message) {
   const error = new Error(message);
@@ -43,6 +46,22 @@ export function resume(registry, { authorId }, now = new Date()) {
   registry.halted = false;
   registry.resumedAt = now.toISOString();
   return { resumed: true, consumedKept: registry.consumed.length };
+}
+
+export function grantOffice(registry, people, now = new Date()) {
+  for (const person of people) {
+    if (person.human === true) continue;
+    const id = `office-${person.id}`;
+    if (registry.policies.some((item) => item.id === id)) continue;
+    grant(registry, { id, agentId: person.id, actions: [...SAFE_ACTIONS], quota: OFFICE_QUOTA }, now);
+  }
+  return registry;
+}
+
+export function officeMay(registry, agentId, action) {
+  if (!registry || registry.halted) return false;
+  const policy = registry.policies.find((item) => item.agentId === agentId && !item.revokedAt);
+  return Boolean(policy && policy.actions.includes(action));
 }
 
 export function consume(registry, { policyId, actionKey }) {

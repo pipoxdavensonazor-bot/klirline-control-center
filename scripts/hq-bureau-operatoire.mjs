@@ -5,7 +5,7 @@ import { capacityReport } from "../src/hq/capacity.js";
 import { bureauReport } from "../src/hq/bureau.js";
 import { createDesk, openMission, addFile, requestAgent, handoff, depend } from "../src/hq/desk.js";
 import { createRegister, suggest, adopt, linkTask, revise } from "../src/hq/decisions.js";
-import { createAutonomy, grant, revoke, halt, resume } from "../src/hq/autonomy.js";
+import { createAutonomy, grant, grantOffice, officeMay, revoke, halt, resume } from "../src/hq/autonomy.js";
 import { createChain, openEdition, prove, publishPreview, verifyPreview, displayStatus, previewUrl, PREVIEW_PREFIX } from "../src/hq/bwn-chain.js";
 import { present } from "../src/present.js";
 import { seedWorld } from "../src/seed.js";
@@ -36,14 +36,19 @@ function ready(edition) {
   prove(edition, "revision", { note: "relu" }, "bwn-redaction", NOW);
 }
 
-test("C1", "Les 34 fiches sont définies et bloquées ; aucune n'est connectée, testée ou active", () => {
+test("C1", "33 postes sont autonomes sur les actes sûrs ; aucun n'est connecté, testé ou actif", () => {
   const report = capacityReport();
   assert(report.count === 34 && report.matchesExpected, `compte ${report.count}`);
-  assert(report.counts.defini === 34 && report.counts.connecte === 0 && report.counts.teste === 0 && report.counts.actif === 0 && report.counts.bloque === 34, JSON.stringify(report.counts));
-  assert(report.rows.every((row) => row.executor === null && row.lastExecution === null && row.flags.defini && row.flags.bloque), "une fiche se présente comme exécutable");
+  assert(report.counts.defini === 34 && report.counts.autonome === 33 && report.counts.connecte === 0 && report.counts.teste === 0 && report.counts.actif === 0 && report.counts.bloque === 1, JSON.stringify(report.counts));
+  assert(report.rows.every((row) => row.flags.defini), "une fiche n'est plus définie");
+  assert(report.rows.filter((row) => row.id !== "ceo").every((row) => row.flags.autonome && row.executor === "tour-de-poste" && row.lastExecution && row.autonomy.actions.includes("read") && row.autonomy.actions.includes("analyze") && !row.autonomy.actions.includes("publish")), "un poste sûr peut publier");
   const ceo = report.rows.find((row) => row.id === "ceo");
-  assert(ceo.reportsTo === null && ceo.blockers.some((item) => item.includes("Humain")), "le CEO n'est pas décrit comme un exécuteur");
-  assert(report.hqRoster.length === 15 && report.hqRoster.every((item) => item.flags.connecte === false), "le roster HQ est pris pour des connexions");
+  assert(ceo.flags.autonome === false && ceo.executor === null && ceo.reportsTo === null && ceo.blockers.some((item) => item.includes("Humain")), "le CEO n'est pas décrit comme un exécuteur");
+  assert(report.hqRoster.length === 15 && report.hqRoster.every((item) => item.flags.autonome && item.flags.connecte === false), "le roster HQ est pris pour des connexions");
+  const registry = grantOffice(createAutonomy(), report.rows);
+  assert(officeMay(registry, "content", "draft") && officeMay(registry, "security-director", "analyze") && !officeMay(registry, "ceo", "read") && !officeMay(registry, "content", "publish"), "l'autonomie dépasse les actes sûrs");
+  halt(registry, { authorId: "ceo", reason: "pause" }, NOW);
+  assert(officeMay(registry, "content", "draft") === false, "l'arrêt laisse décider");
   const bwn = report.postes.find((poste) => poste.id === "redaction-publication");
   assert(bwn.tasks.every((task) => task.active === false), "une cadence cron est traitée comme un déclencheur actif");
   assert(report.diagnosis.length >= 5, "diagnostic vide");

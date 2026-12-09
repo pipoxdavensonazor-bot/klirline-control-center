@@ -27,8 +27,9 @@ const check = (condition, message) => {
 assertOrganization();
 check(agents.length === 34, `34 postes attendus, reçu ${agents.length}`);
 const capacity = capacityReport();
-check(capacity.matchesExpected && capacity.counts.defini === 34 && capacity.counts.connecte === 0 && capacity.counts.teste === 0 && capacity.counts.actif === 0 && capacity.counts.bloque === 34, "Les 34 postes restent des fiches : aucun n'est connecté, testé ou actif");
-check(capacity.rows.every((row) => row.executor === null && row.lastExecution === null), "Aucune fiche n'a d'exécution prouvée");
+check(capacity.matchesExpected && capacity.counts.defini === 34 && capacity.counts.autonome === 33 && capacity.counts.connecte === 0 && capacity.counts.teste === 0 && capacity.counts.actif === 0 && capacity.counts.bloque === 1, "33 postes autonomes sur les actes sûrs ; aucun n'est connecté, testé ou actif");
+check(capacity.rows.filter((row) => row.id !== "ceo").every((row) => row.executor === "tour-de-poste" && row.lastExecution), "Chaque poste non humain exécute son tour de fiche");
+check(capacity.rows.find((row) => row.id === "ceo").executor === null, "Le CEO ne devient pas un exécuteur");
 
 for (const agent of agents) {
   const doc = skillDocument(agent);
@@ -49,6 +50,7 @@ check(ranked.find((item) => item.id === "p-atlas").score === 83 && ranked.find((
 check(!ranked.some((item) => item.id === "p-clinique-doublon"), "Le doublon ne doit pas rester dans le classement");
 
 const state = { ...world, tasks: buildDay(world), audit: [], outbox: [], calls: [] };
+check(state.tasks.filter((task) => String(task.title || "").startsWith("Tour de poste —")).length === 33, "Le jour ouvre un tour de poste pour chaque agent");
 check(state.tasks.every((task) => task.ownerId && task.supervisorId), "Tâche sans propriétaire ou sans supérieur");
 check(state.tasks.filter((task) => task.level === 1).every((task) => task.status === "done"), "Le niveau 1 doit être terminé sans validation");
 const opening = briefing(state);
@@ -167,6 +169,13 @@ check(letter.artifact.body.includes("ne part pas"), "La lettre reste au bureau")
 const mail = issueCommand(state, "ceo", "faire un courriel");
 check(mail.artifact.kind === "email" && mail.artifact.body.includes("STOP"), "Le courriel est rédigé avec un droit de retrait");
 check(mail.ownerId === "outreach", "Le courriel est préparé par l'agent relance");
+check(mail.artifact.verification?.ok === false && mail.artifact.verification.sent === false, "Un courriel sans adresse de fiche n'est pas vérifié");
+try {
+  decide(state, mail.id, "sales-director", "approve", "Adresse manquante");
+  check(false, "Un courriel non vérifié est accepté");
+} catch (error) {
+  check(error.status === 409, "Un courriel non vérifié est refusé");
+}
 try {
   issueCommand(state, "intrus", "trouver 10 prospects");
   check(false, "Un rôle inconnu est refusé");
