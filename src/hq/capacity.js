@@ -5,19 +5,23 @@
 import { agents, getAgent } from "../org/index.js";
 import { HQ_ROSTER } from "./roster.js";
 import { POSTES } from "../internal/klirline/postes.js";
+import { createAutonomy, grantOffice, OFFICE_QUOTA } from "./autonomy.js";
+import { SAFE_ACTIONS } from "./authorize.js";
 
 export const EXPECTED_POSTS = 34;
 
-function row(agent) {
+function row(agent, policy) {
   const superior = agent.reportsTo ? getAgent(agent.reportsTo) : null;
   const blockers = [];
+  if (policy) blockers.push(`Autonome pour lire, brouillonner, noter et analyser, ${OFFICE_QUOTA} actes, révocable.`);
   if (agent.human === true) blockers.push("Humain : il décide. Il n'est pas un exécuteur d'outils.");
-  if (agent.tools?.length) blockers.push("Outils nommés dans la fiche, sans connecteur ni droit.");
-  if (agent.onlineOnly?.length) blockers.push("Actions en ligne déclarées, aucun branchement.");
-  if (agent.writePlatforms?.length) blockers.push("Écriture de plateforme déclarée, aucun envoi gardé.");
+  if (agent.onlineOnly?.length) blockers.push("Actes en ligne de la fiche : non branchés, donc non exécutés.");
+  if (agent.forbidden?.length) blockers.push("Interdits de la fiche respectés : ils ne partent pas.");
+  if (agent.tools?.length) blockers.push("Outils nommés dans la fiche, sans connecteur.");
   if (!blockers.length) blockers.push("Aucune exécution prouvée. La fiche ne suffit pas.");
   return {
     id: agent.id,
+    human: agent.human === true,
     name: agent.name,
     title: agent.title,
     department: agent.department,
@@ -27,22 +31,27 @@ function row(agent) {
     objectives: agent.kpis || [],
     deliverables: [],
     procedures: agent.procedures || [],
-    executor: null,
-    triggers: [],
+    executor: policy ? "tour-de-poste" : null,
+    triggers: policy ? ["tour-de-poste-hors-ligne"] : [],
     tools: (agent.tools || []).map((name) => ({ name, connected: false, rights: "aucun" })),
     onlineOnly: agent.onlineOnly || [],
     writePlatforms: agent.writePlatforms || [],
-    lastExecution: null,
+    lastExecution: policy ? "Tour de poste hors ligne (procédures et offline de la fiche)" : null,
     blockers,
     dependencies: agent.reportsTo ? [agent.reportsTo] : [],
-    flags: { defini: true, connecte: false, teste: false, actif: false, bloque: true },
-    ecart: "Fiche de poste seulement. Aucun outil n'a été appelé.",
+    flags: { defini: true, connecte: false, teste: false, actif: false, bloque: !policy, autonome: Boolean(policy) },
+    autonomy: policy ? { actions: [...policy.actions], quota: policy.quota } : null,
+    ecart: policy
+      ? "Exécute hors ligne ce que sa fiche décrit. Les outils, envois, paiements et publications restent hors branchement ou au CEO."
+      : "Le CEO n'exécute pas une fiche d'agent. Il approuve les actes sensibles.",
   };
 }
 
 export function capacityReport() {
-  const rows = agents.map(row);
-  const flags = ["defini", "connecte", "teste", "actif", "bloque"];
+  const registry = grantOffice(createAutonomy(), [...agents, ...HQ_ROSTER]);
+  const policyFor = (id) => registry.policies.find((item) => item.agentId === id) || null;
+  const rows = agents.map((agent) => row(agent, policyFor(agent.id)));
+  const flags = ["defini", "connecte", "teste", "actif", "bloque", "autonome"];
   const counts = Object.fromEntries(flags.map((flag) => [flag, rows.filter((item) => item.flags[flag]).length]));
   return {
     expected: EXPECTED_POSTS,
@@ -55,8 +64,9 @@ export function capacityReport() {
       name: agent.name,
       division: agent.division,
       grokAgentName: agent.grokAgentName,
-      flags: { defini: true, connecte: false, teste: false, actif: false, bloque: true },
-      ecart: "Nom Grok enregistré. Le Worker n'appelle pas cet agent et aucun outil n'est branché.",
+      flags: { defini: true, connecte: false, teste: false, actif: false, bloque: false, autonome: true },
+      autonomy: { actions: [...SAFE_ACTIONS], quota: OFFICE_QUOTA },
+      ecart: "Autonome sur les actes sûrs. Le Worker n'appelle pas cet agent et aucun outil n'est branché.",
     })),
     postes: POSTES.map((poste) => ({
       id: poste.id,
@@ -68,8 +78,11 @@ export function capacityReport() {
     })),
     diagnosis: [
       "Les 34 postes sont des fiches : mission, supérieur, procédure, outils écrits en toutes lettres.",
-      "Aucun de ces outils n'est une fonction appelée par le Centre. Le Worker ne contacte pas les agents.",
-      "Le roster HQ (15 noms, dont Black Wall News) est une autre liste. Un nom Grok n'est pas un exécuteur connecté.",
+      "33 postes exécutent le tour hors ligne de leur fiche : procédures et travaux offline. Les interdits et les actes en ligne de la fiche ne partent pas.",
+      "Ils décident seuls une lecture, un brouillon, une note interne ou une analyse. Le quota est de 24 actes, et le CEO peut révoquer ou arrêter le bureau.",
+      "Le CEO n'a pas cette politique. La publication, l'envoi, le paiement et le déploiement restent son approbation.",
+      "Aucun outil nommé n'est une fonction appelée. Autonome ne veut pas dire connecté à une plateforme.",
+      "Le roster HQ (15 noms, dont Black Wall News) a la même autonomie sûre. Un nom Grok n'est pas un exécuteur connecté.",
       "Les tâches des 8 postes HQ ont une cadence cron, mais rien dans le processus ne l'arme.",
       "La seule identité machine qui peut prendre une commande HQ est office-poll, par délégation. Elle ne publie pas.",
       "Les 34 fiches ne lancent pas la veille. Une exécution Black Wall News n'existe que si un exécuteur HTTP répond au moment de la demande, et la mise en ligne reste sans destination.",

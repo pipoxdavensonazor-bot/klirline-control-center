@@ -1,6 +1,8 @@
 import { agents, getAgent } from "./org/index.js";
 import { COMPANY, THRESHOLDS, money, platformName } from "./policy.js";
 import { CALL_OK, activeProspects } from "./seed.js";
+import { verifyEmail } from "./hq/email-check.js";
+import { officeTourTasks } from "./hq/office-work.js";
 
 function stamp() {
   return new Date().toISOString();
@@ -665,6 +667,8 @@ export function buildDay(world) {
     });
   }
 
+  for (const tour of officeTourTasks()) box.add(tour);
+
   return box.tasks();
 }
 
@@ -825,6 +829,16 @@ export function decide(state, taskId, actorId, decision, note) {
       error.status = 403;
       throw error;
     }
+    if (task.action?.type === "send_email" || task.artifact?.kind === "email") {
+      const verdict = emailVerdict(state, task);
+      task.artifact = { ...(task.artifact || {}), verification: verdict };
+      if (!verdict.ok) {
+        const missing = verdict.checks.filter((item) => !item.ok).map((item) => item.label).join(", ");
+        const error = new Error(`Courriel non vérifié : ${missing}.`);
+        error.status = 409;
+        throw error;
+      }
+    }
     task.status = "approved";
   } else if (decision === "reject") {
     const supervisorOk = task.status === "pending_supervisor" && actorId === task.supervisorId;
@@ -957,8 +971,8 @@ function externalGuard(state, task) {
     if (!prospect || !CALL_OK.has(prospect.consent)) return "Appel refusé : la fiche n'a pas de base enregistrée.";
   }
   if (task.action.type === "send_email") {
-    const touches = task.action.prospectId ? state.prospects.find((item) => item.id === task.action.prospectId)?.touches : 0;
-    if (touches >= THRESHOLDS.maxEmailTouches) return "Séquence stoppée à 4 touches.";
+    const verdict = emailVerdict(state, task);
+    if (!verdict.ok) return `Courriel non vérifié : ${verdict.checks.filter((item) => !item.ok).map((item) => item.label).join(", ")}.`;
   }
   return null;
 }
@@ -1073,6 +1087,16 @@ function writingKind(order) {
   if (/lettre|courrier/.test(text)) return "letter";
   if (/courriel|corriel|e-mail|email|\bmail\b/.test(text)) return "email";
   return null;
+}
+
+function knownEmails(state) {
+  return [...(state.prospects || []), ...(state.clients || [])].map((item) => item.email).filter(Boolean);
+}
+
+export function emailVerdict(state, task) {
+  const partyId = task.action?.prospectId || task.action?.clientId;
+  const party = [...(state.prospects || []), ...(state.clients || [])].find((item) => item.id === partyId);
+  return verifyEmail(task.artifact || {}, { knownEmails: knownEmails(state), touches: party?.touches || 0 });
 }
 
 function findParty(state, order) {
@@ -1212,6 +1236,9 @@ export function issueCommand(state, actorId, text, liveProspects = []) {
   const owner = getAgent(route?.ownerId || "chief-of-staff");
   const level = kind ? 2 : route ? orderLevel(order.toLowerCase(), owner.id) : 1;
   const document = kind ? writingArtifact(state, order, kind) : null;
+  if (document?.kind === "email") {
+    document.verification = verifyEmail(document, { knownEmails: knownEmails(state), touches: findParty(state, order)?.touches || 0 });
+  }
   const label = kind === "letter" ? "Lettre" : kind === "email" ? "Courriel" : "Ordre";
   const task = {
     id: nextTaskId(state),
@@ -1233,7 +1260,7 @@ export function issueCommand(state, actorId, text, liveProspects = []) {
         : "Nommez le poste dans l'ordre.",
     status: level === 1 ? "done" : "pending_supervisor",
     approvals: [{ at: stamp(), actorId: "chief-of-staff", decision: "assign", note: route || kind ? `Transmis à ${owner.name}.` : "Poste non reconnu." }],
-    action: null,
+    action: document?.kind === "email" ? { type: "send_email", prospectId: findParty(state, order)?.id || null } : null,
     origin: "command",
     security: { state: "clear", by: null, reason: "", hard: false },
     artifact: document || (owner.id === "prospecting"

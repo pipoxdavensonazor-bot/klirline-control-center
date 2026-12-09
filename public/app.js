@@ -224,7 +224,9 @@ function artifactHtml(task) {
     return `<p>${escapeHtml(artifact.merged.join(" · "))}</p><div class="table-wrap"><table><thead><tr><th>Prospect</th><th>Produit</th><th>Score</th><th>Action</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
   if (artifact.kind === "email" || artifact.kind === "content" || artifact.kind === "letter") {
-    return `<p><strong>${escapeHtml(artifact.subject || artifact.channel || "")}</strong> ${artifact.to ? `→ ${escapeHtml(artifact.to)}` : ""}</p><pre>${escapeHtml(artifact.body)}</pre>`;
+    const verdict = artifact.kind === "email" ? artifact.verification : null;
+    const checks = verdict ? `<p>${verdict.ok ? "Vérifié. Aucun envoi." : "Non vérifié. L'acceptation est refusée."}</p><ul>${verdict.checks.map((item) => `<li>${item.ok ? "Tenu" : "À revoir"} — ${escapeHtml(item.label)}</li>`).join("")}</ul>` : "";
+    return `<p><strong>${escapeHtml(artifact.subject || artifact.channel || "")}</strong> ${artifact.to ? `→ ${escapeHtml(artifact.to)}` : ""}</p>${checks}<pre>${escapeHtml(artifact.body)}</pre>`;
   }
   if (artifact.kind === "call") {
     return `<p>${escapeHtml(artifact.consent)}</p>${artifact.blockedReason ? `<p class="error">${escapeHtml(artifact.blockedReason)}</p>` : ""}<pre>${escapeHtml(artifact.script.join("\n"))}</pre>`;
@@ -681,14 +683,14 @@ function realiteHtml() {
   const rows = bureau.capacity.rows.map((row) => `<tr>
     <td>${escapeHtml(row.name)}<br /><span class="muted">${escapeHtml(row.title)}</span></td>
     <td>${escapeHtml(row.reportsToName || "—")}</td>
-    <td>${flagCell(row.flags.defini, "Défini", "—")}<br />${flagCell(row.flags.connecte, "Connecté", "Non connecté")}<br />${flagCell(row.flags.teste, "Testé", "Non testé")}<br />${flagCell(row.flags.actif, "Actif", "Inactif")}<br />${flagCell(row.flags.bloque, "Bloqué", "—")}</td>
+    <td>${flagCell(row.flags.defini, "Défini", "—")}<br />${flagCell(row.flags.autonome, "Autonome", "Non autonome")}<br />${flagCell(row.flags.connecte, "Connecté", "Non connecté")}<br />${flagCell(row.flags.teste, "Testé", "Non testé")}<br />${flagCell(row.flags.actif, "Actif", "Inactif")}<br />${flagCell(row.flags.bloque, "Bloqué", "—")}</td>
     <td>${row.executor ? escapeHtml(row.executor) : "Aucun"}</td>
     <td>${row.lastExecution ? escapeHtml(row.lastExecution) : "Aucune preuve"}</td>
     <td>${escapeHtml(row.blockers?.[0] || row.ecart || "")}</td>
   </tr>`).join("");
   const guide = (bureau.guide || []).map((item) => `<article class="card"><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.text)}</p></article>`).join("");
-  return `${liveCard(bureau.live)}<article class="card banner"><p><strong>Lecture réelle.</strong> ${counts.defini} fiches définies, ${counts.connecte} connectées, ${counts.teste} testées, ${counts.actif} actives, ${counts.bloque} bloquées. Une fiche n'est pas une exécution.</p></article>
-  <article class="card"><h3>Pourquoi les 34 fiches ne travaillent pas</h3><ul>${diagnosis}</ul></article>
+  return `${liveCard(bureau.live)}<article class="card banner"><p><strong>Lecture réelle.</strong> ${counts.autonome} postes autonomes pour la lecture, le brouillon, la note interne et l'analyse. ${counts.connecte} connectés, ${counts.teste} testés, ${counts.actif} actifs, ${counts.bloque} bloqué. Une fiche n'est pas une exécution.</p></article>
+  <article class="card"><h3>Ce que les postes décident seuls</h3><ul>${diagnosis}</ul></article>
   <article class="card"><h3>Black Wall News</h3><p>${escapeHtml(bureau.chain?.rule || "")}</p><ul>${steps}</ul><p class="muted">Destination de cette livraison : prévisualisation locale. Aucune mise en ligne n'est affichée.</p></article>
   <article class="card"><h3>Les 34 postes</h3><div class="table-wrap"><table class="capacity"><thead><tr><th>Poste</th><th>Responsable</th><th>État réel</th><th>Exécuteur</th><th>Dernière exécution</th><th>Blocage</th></tr></thead><tbody>${rows}</tbody></table></div></article>
   <div class="grid">${guide}</div>`;
