@@ -7,6 +7,7 @@ import { HQ_ROSTER } from "./roster.js";
 import { POSTES } from "../internal/klirline/postes.js";
 import { createAutonomy, grantOffice, OFFICE_QUOTA } from "./autonomy.js";
 import { SAFE_ACTIONS } from "./authorize.js";
+import { armedTaskIds, readRoutineLedger } from "./routines.js";
 
 export const EXPECTED_POSTS = 34;
 
@@ -53,6 +54,7 @@ export function capacityReport() {
   const rows = agents.map((agent) => row(agent, policyFor(agent.id)));
   const flags = ["defini", "connecte", "teste", "actif", "bloque", "autonome"];
   const counts = Object.fromEntries(flags.map((flag) => [flag, rows.filter((item) => item.flags[flag]).length]));
+  const armed = armedTaskIds(readRoutineLedger());
   return {
     expected: EXPECTED_POSTS,
     count: rows.length,
@@ -72,10 +74,13 @@ export function capacityReport() {
       id: poste.id,
       name: poste.name,
       ownerSlug: poste.ownerSlug,
-      tasks: poste.tasks.map((task) => ({ id: task.id, cron: task.cron, risk: task.risk, active: false })),
+      tasks: poste.tasks.map((task) => ({ id: task.id, cron: task.cron, risk: task.risk, active: armed.has(task.id) })),
       gaps: poste.gaps || [],
-      ecart: "Les cadences cron sont des textes. Aucun planificateur ne les lance.",
+      ecart: poste.tasks.some((task) => armed.has(task.id))
+        ? "Au moins une routine auto a tourné aujourd'hui avec une preuve."
+        : "Les cadences cron sont des textes. Lancez les routines auto pour les armer.",
     })),
+    routinesArmedToday: [...armed],
     diagnosis: [
       "Les 34 postes sont des fiches : mission, supérieur, procédure, outils écrits en toutes lettres.",
       "33 postes exécutent le tour hors ligne de leur fiche : procédures et travaux offline. Les interdits et les actes en ligne de la fiche ne partent pas.",
@@ -83,10 +88,12 @@ export function capacityReport() {
       "Le CEO n'a pas cette politique. La publication, l'envoi, le paiement et le déploiement restent son approbation.",
       "Aucun outil nommé n'est une fonction appelée. Autonome ne veut pas dire connecté à une plateforme.",
       "Le roster HQ (15 noms, dont Black Wall News) a la même autonomie sûre. Un nom Grok n'est pas un exécuteur connecté.",
-      "Les tâches des 8 postes HQ ont une cadence cron, mais rien dans le processus ne l'arme.",
+      armed.size
+        ? `${armed.size} routine(s) auto armée(s) aujourd'hui. Les tâches à risque CEO restent en attente de votre signature.`
+        : "Les tâches des 8 postes HQ ont une cadence cron ; lancez la première vague pour les armer.",
       "La seule identité machine qui peut prendre une commande HQ est office-poll, par délégation. Elle ne publie pas.",
-      "Les 34 fiches ne lancent pas la veille. Une exécution Black Wall News n'existe que si un exécuteur HTTP répond au moment de la demande, et la mise en ligne reste sans destination.",
-      "Le moteur de démonstration sait faire valider un dossier fictif. Ce n'est pas une exécution, et ce n'est pas une preuve de publication.",
+      "Une exécution Black Wall News n'existe que si un exécuteur HTTP répond au moment de la demande, et la mise en ligne reste sans destination.",
+      "Le moteur de démonstration sait faire valider un dossier fictif. Ce n'est pas une preuve de publication.",
     ],
   };
 }

@@ -118,6 +118,9 @@ jobs:
       - name: "hq-chaine-bwn-reelle (source lue à l'exécution, exécuteur HTTP, affirmation complète, dossier durable)"
         run: node scripts/hq-chaine-bwn-reelle.mjs
 
+      - name: "hq-routines-lancer (première vague de routines auto, preuve et idempotence)"
+        run: node scripts/hq-routines-lancer.mjs
+
       - name: "hq-compat-rollback (B3 : données du nouveau code relues par 45c701a, missions v2 bloquées)"
         run: node scripts/hq-compat-rollback.mjs
 

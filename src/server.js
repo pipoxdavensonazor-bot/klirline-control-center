@@ -7,6 +7,7 @@ import { authenticateLocalHuman, authenticateMachine, localSession } from "./hq/
 import { handleBwn } from "./hq/bwn-http.js";
 import { liveSummary } from "./hq/bwn-store.js";
 import { fileHqStore } from "./hq/file-store.js";
+import { FIRST_WAVE, launchRoutines } from "./hq/routines.js";
 import { agents, assertOrganization } from "./org/index.js";
 import { COMPANY } from "./policy.js";
 import { present } from "./present.js";
@@ -133,6 +134,16 @@ const server = http.createServer(async (req, res) => {
       const payload = req.method === "GET" ? {} : await readBody(req);
       const result = await handleBwn({ method: req.method, pathname: url.pathname, body: payload, session, env: process.env });
       return send(res, result.status, result.body);
+    }
+    if (req.method === "POST" && url.pathname === "/api/hq/routines/run") {
+      const human = authenticateLocalHuman(req.headers.authorization, process.env);
+      if (!human || human.actorId !== "ceo") {
+        return send(res, 403, { error: "Seul le CEO lance les routines." });
+      }
+      const payload = await readBody(req);
+      const taskIds = Array.isArray(payload.taskIds) && payload.taskIds.length ? payload.taskIds.map(String) : [...FIRST_WAVE];
+      const launched = await launchRoutines({ taskIds, force: true, env: process.env, actorId: "office-klirline" });
+      return send(res, 200, { ...launched, view: view(loadState(), "ceo") });
     }
     if (url.pathname.startsWith("/api/hq/")) {
       const localHuman = authenticateLocalHuman(req.headers.authorization, process.env);
