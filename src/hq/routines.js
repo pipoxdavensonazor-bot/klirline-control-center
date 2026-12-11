@@ -61,10 +61,30 @@ export function cronDue(cron, now = new Date()) {
     && fieldMatches(parts[4], weekday);
 }
 
-async function proofFor(taskId, env = process.env) {
+function centreHealthUrl(env = {}) {
+  if (env.CENTRE_HEALTH_URL) return String(env.CENTRE_HEALTH_URL);
+  if (env.CENTRE_ORIGIN) return `${String(env.CENTRE_ORIGIN).replace(/\/$/, "")}/api/health`;
+  return `http://127.0.0.1:${env.PORT || 4173}/api/health`;
+}
+
+async function demoState(ctx) {
+  if (typeof ctx.getState === "function") {
+    const state = await ctx.getState();
+    return state || { tasks: [], prospects: [] };
+  }
+  try {
+    return loadState();
+  } catch {
+    return { tasks: [], prospects: [] };
+  }
+}
+
+async function proofFor(taskId, ctx = {}) {
+  const env = ctx.env || {};
+  const store = ctx.store || fileHqStore();
   if (taskId === "tech-sante-sites") {
     const sites = await probeProductSites();
-    const centre = await fetch(`http://127.0.0.1:${env.PORT || 4173}/api/health`, { signal: AbortSignal.timeout(5000) })
+    const centre = await fetch(centreHealthUrl(env), { signal: AbortSignal.timeout(5000) })
       .then(async (response) => ({ ok: response.ok, body: await response.json().catch(() => null) }))
       .catch((error) => ({ ok: false, error: error.message }));
     return {
@@ -76,7 +96,6 @@ async function proofFor(taskId, env = process.env) {
     };
   }
   if (taskId === "dir-controle-quotidien") {
-    const store = fileHqStore();
     const commands = await store.list({});
     const open = commands.filter((item) => !["done", "failed", "cancelled"].includes(item.status));
     const late = open.filter((item) => item.status === "blocked" || item.status === "awaiting_validation");
@@ -90,8 +109,8 @@ async function proofFor(taskId, env = process.env) {
     };
   }
   if (taskId === "adm-lcap") {
-    const state = loadState();
-    const mails = state.tasks.filter((task) => task.artifact?.kind === "email");
+    const state = await demoState(ctx);
+    const mails = (state.tasks || []).filter((task) => task.artifact?.kind === "email");
     const checks = mails.map((task) => {
       const verdict = emailVerdict(state, task);
       return { id: task.id, title: task.title, ok: verdict.ok, sent: false };
@@ -107,7 +126,7 @@ async function proofFor(taskId, env = process.env) {
     };
   }
   if (taskId === "ven-pipeline") {
-    const state = loadState();
+    const state = await demoState(ctx);
     const prospects = (state.prospects || []).filter((item) => !item.duplicateOf);
     const missing = prospects.filter((item) => !item.action);
     return {
@@ -120,6 +139,14 @@ async function proofFor(taskId, env = process.env) {
     };
   }
   if (taskId === "bwn-brouillon") {
+    if (ctx.allowBwn === false) {
+      return {
+        kind: "bwn",
+        at: new Date().toISOString(),
+        ok: false,
+        summary: "Brouillon BWN non lancé ici : l'extracteur et le journal dossiers restent hors Worker. Aucune publication.",
+      };
+    }
     if (!env.BWN_EXECUTOR_URL) {
       return { kind: "bwn", at: new Date().toISOString(), ok: false, summary: "Exécuteur absent. Aucun brouillon fabriqué." };
     }
@@ -188,10 +215,23 @@ export const FIRST_WAVE = Object.freeze([
   "mkt-calendrier",
 ]);
 
-export async function launchRoutines({ taskIds = null, force = true, now = new Date(), env = process.env, actorId = "office-klirline" } = {}) {
-  const store = fileHqStore();
-  const ledger = readRoutineLedger();
+export async function launchRoutines({
+  taskIds = null,
+  force = true,
+  now = new Date(),
+  env = {},
+  actorId = "office-klirline",
+  store = null,
+  getState = null,
+  allowBwn = true,
+  readLedger = readRoutineLedger,
+  writeLedger = writeRoutineLedger,
+} = {}) {
+  const hqStore = store || fileHqStore();
+  const loaded = await readLedger();
+  const ledger = { runs: Array.isArray(loaded?.runs) ? [...loaded.runs] : [] };
   const day = dayKey(now);
+  const ctx = { env, store: hqStore, getState, allowBwn };
   const selected = autoTasks().filter(({ task }) => {
     if (taskIds?.length && !taskIds.includes(task.id)) return false;
     if (force) return true;
@@ -200,9 +240,9 @@ export async function launchRoutines({ taskIds = null, force = true, now = new D
   const results = [];
   for (const { poste, task } of selected) {
     const idempotencyKey = `routine:${task.id}:${day}`;
-    const existing = (await store.list({})).find((item) => item.idempotencyKey === idempotencyKey && item.createdBy === actorId);
+    const existing = (await hqStore.list({})).find((item) => item.idempotencyKey === idempotencyKey && item.createdBy === actorId);
     if (existing && existing.status === "done") {
-      results.push({ taskId: task.id, duplicate: true, commandId: existing.id, proof: existing.proof });
+      results.push({ taskId: task.id, duplicate: true, commandId: existing.id, proof: existing.proof, status: "done" });
       continue;
     }
     const built = buildHqCommand({
@@ -211,14 +251,14 @@ export async function launchRoutines({ taskIds = null, force = true, now = new D
       priority: "normale",
     }, actorId, { now, orgId: "klirline" });
     built.idempotencyKey = idempotencyKey;
-    const inserted = await store.insertIdempotent(built);
+    const inserted = await hqStore.insertIdempotent(built);
     const command = inserted.command || built;
     if (command.status === "done") {
       results.push({ taskId: task.id, duplicate: true, commandId: command.id, proof: command.proof, status: "done" });
       continue;
     }
-    const proof = await proofFor(task.id, env);
-    const closed = await closeWithProof(store, command, proof, actorId, now);
+    const proof = await proofFor(task.id, ctx);
+    const closed = await closeWithProof(hqStore, command, proof, actorId, now);
     ledger.runs.push({
       taskId: task.id,
       posteId: poste.id,
@@ -237,6 +277,6 @@ export async function launchRoutines({ taskIds = null, force = true, now = new D
       status: closed.command?.status || command.status,
     });
   }
-  writeRoutineLedger({ runs: ledger.runs.slice(-200) });
+  await writeLedger({ runs: ledger.runs.slice(-200) });
   return { day, count: results.length, results };
 }
