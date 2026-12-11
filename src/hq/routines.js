@@ -1,35 +1,17 @@
 // Lanceur des routines du catalogue. Seulement les tâches « auto ».
 // Une routine crée une commande HQ idempotente et y laisse une preuve.
 // Aucune publication, aucun envoi, aucun paiement.
-import fs from "node:fs";
-import path from "node:path";
 import { POSTES } from "../internal/klirline/postes.js";
 import { RISK_AUTO } from "./postes.js";
 import { buildHqCommand, decideClaim, decideCompletion } from "./commands.js";
 import { fileHqStore } from "./file-store.js";
 import { probeProductSites } from "../product-sites.js";
-import { dataPath, loadState } from "../store.js";
+import { loadState } from "../store.js";
 import { emailVerdict } from "../engine.js";
 import { runChain } from "./bwn-run.js";
+import { armedTaskIds, readRoutineLedger, writeRoutineLedger } from "./routines-ledger.js";
 
-function ledgerPath() {
-  return process.env.HQ_ROUTINES_PATH || dataPath("data", "hq-routines.json");
-}
-
-export function readRoutineLedger() {
-  const file = ledgerPath();
-  if (!fs.existsSync(file)) return { runs: [] };
-  const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-  return { runs: Array.isArray(parsed.runs) ? parsed.runs : [] };
-}
-
-function writeRoutineLedger(ledger) {
-  const file = ledgerPath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2));
-  fs.renameSync(tmp, file);
-}
+export { armedTaskIds, readRoutineLedger };
 
 export function autoTasks() {
   return POSTES.flatMap((poste) =>
@@ -257,12 +239,4 @@ export async function launchRoutines({ taskIds = null, force = true, now = new D
   }
   writeRoutineLedger({ runs: ledger.runs.slice(-200) });
   return { day, count: results.length, results };
-}
-
-export function armedTaskIds(ledger = readRoutineLedger()) {
-  if (!ledger.runs.length) return new Set();
-  const today = dayKey();
-  const latest = ledger.runs.reduce((max, run) => (String(run.day || "") > max ? String(run.day) : max), "");
-  const day = ledger.runs.some((run) => run.day === today) ? today : latest;
-  return new Set(ledger.runs.filter((run) => run.day === day).map((run) => run.taskId));
 }

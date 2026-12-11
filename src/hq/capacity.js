@@ -7,7 +7,7 @@ import { HQ_ROSTER } from "./roster.js";
 import { POSTES } from "../internal/klirline/postes.js";
 import { createAutonomy, grantOffice, OFFICE_QUOTA } from "./autonomy.js";
 import { SAFE_ACTIONS } from "./authorize.js";
-import { armedTaskIds, readRoutineLedger } from "./routines.js";
+import { armedTaskIds, readRoutineLedger } from "./routines-ledger.js";
 
 export const EXPECTED_POSTS = 34;
 
