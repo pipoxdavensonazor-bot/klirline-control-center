@@ -4,14 +4,16 @@
 import { POSTES } from "../internal/klirline/postes.js";
 import { RISK_AUTO } from "./postes.js";
 import { buildHqCommand, decideClaim, decideCompletion } from "./commands.js";
-import { fileHqStore } from "./file-store.js";
 import { probeProductSites } from "../product-sites.js";
-import { loadState } from "../store.js";
 import { emailVerdict } from "../engine.js";
-import { runChain } from "./bwn-run.js";
 import { armedTaskIds, readRoutineLedger, writeRoutineLedger } from "./routines-ledger.js";
 
 export { armedTaskIds, readRoutineLedger };
+
+async function defaultFileStore() {
+  const { fileHqStore } = await import("./file-store.js");
+  return fileHqStore();
+}
 
 export function autoTasks() {
   return POSTES.flatMap((poste) =>
@@ -73,6 +75,7 @@ async function demoState(ctx) {
     return state || { tasks: [], prospects: [] };
   }
   try {
+    const { loadState } = await import("../store.js");
     return loadState();
   } catch {
     return { tasks: [], prospects: [] };
@@ -81,7 +84,7 @@ async function demoState(ctx) {
 
 async function proofFor(taskId, ctx = {}) {
   const env = ctx.env || {};
-  const store = ctx.store || fileHqStore();
+  const store = ctx.store || await defaultFileStore();
   if (taskId === "tech-sante-sites") {
     const sites = await probeProductSites();
     const centre = await fetch(centreHealthUrl(env), { signal: AbortSignal.timeout(5000) })
@@ -151,6 +154,7 @@ async function proofFor(taskId, ctx = {}) {
       return { kind: "bwn", at: new Date().toISOString(), ok: false, summary: "Exécuteur absent. Aucun brouillon fabriqué." };
     }
     try {
+      const { runChain } = await import("./bwn-run.js");
       const result = await runChain({
         session: { orgId: "klirline", actorId: "ceo" },
         topic: "Relevé public du marché du travail",
@@ -227,7 +231,7 @@ export async function launchRoutines({
   readLedger = readRoutineLedger,
   writeLedger = writeRoutineLedger,
 } = {}) {
-  const hqStore = store || fileHqStore();
+  const hqStore = store || await defaultFileStore();
   const loaded = await readLedger();
   const ledger = { runs: Array.isArray(loaded?.runs) ? [...loaded.runs] : [] };
   const day = dayKey(now);

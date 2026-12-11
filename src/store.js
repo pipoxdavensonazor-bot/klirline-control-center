@@ -5,7 +5,20 @@ import { freshState } from "./fresh-state.js";
 
 export { freshState };
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+function moduleRoot() {
+  try {
+    const url = import.meta?.url;
+    if (typeof url === "string" && url.length) {
+      return path.resolve(path.dirname(fileURLToPath(url)), "..");
+    }
+  } catch {
+    // Worker / bundler : import.meta.url peut être absent.
+  }
+  if (typeof process !== "undefined" && typeof process.cwd === "function") return process.cwd();
+  return ".";
+}
+
+const root = moduleRoot();
 const statePath = path.join(root, "data", "state.json");
 
 export function dataPath(...parts) {
