@@ -50,7 +50,7 @@ test("C1", "33 postes sont autonomes sur les actes sûrs ; aucun n'est connecté
   halt(registry, { authorId: "ceo", reason: "pause" }, NOW);
   assert(officeMay(registry, "content", "draft") === false, "l'arrêt laisse décider");
   const bwn = report.postes.find((poste) => poste.id === "redaction-publication");
-  assert(bwn.tasks.every((task) => task.active === false), "une cadence cron est traitée comme un déclencheur actif");
+  assert(bwn.tasks.filter((task) => task.risk === "approbation-ceo").every((task) => task.active === false), "une tâche CEO est armée sans signature");
   assert(report.diagnosis.length >= 5, "diagnostic vide");
 });
 
