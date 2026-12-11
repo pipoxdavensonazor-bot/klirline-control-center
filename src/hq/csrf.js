@@ -3,6 +3,7 @@
 // Origin obligatoire et identique à l'origine de la requête ; si Sec-Fetch-Site est présent, il doit
 // valoir same-origin. Appliquée par le Worker AVANT dispatchHq, quelle que soit l'identité.
 export const DECISION_PATH = /^\/api\/hq\/commands\/[^/]+\/(approve|reject)$/;
+export const ROUTINES_RUN_PATH = "/api/hq/routines/run";
 
 function fail(status, message) {
   const error = new Error(message);
@@ -12,6 +13,10 @@ function fail(status, message) {
 
 export function isDecisionPath(pathname) {
   return DECISION_PATH.test(String(pathname || ""));
+}
+
+export function isRoutinesRunPath(pathname) {
+  return String(pathname || "") === ROUTINES_RUN_PATH;
 }
 
 export function assertSameOriginPost(request, url) {

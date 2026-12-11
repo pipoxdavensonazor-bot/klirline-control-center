@@ -39,6 +39,11 @@ export function writeRoutineLedger(ledger) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2));
   fs.renameSync(tmp, file);
+  return ledger;
+}
+
+export async function writeRoutineLedgerAsync(ledger) {
+  return writeRoutineLedger(ledger);
 }
 
 export function armedTaskIds(ledger = readRoutineLedger()) {

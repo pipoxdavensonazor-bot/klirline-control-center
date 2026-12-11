@@ -6,9 +6,10 @@ import { BACKUP_EXPORT_LIMITS, assertBackupActor, assertBackupCsrf, backupAuditE
 import { decideApproveCommand, decideAssign, decideRejectCommand, decideRequestApprovalCommand, decideAuthorizeCommand, decideClaim, decideCompletion, decideHeartbeat, decideInterrupt, expireLease, sameIdempotentCommand } from "./hq/commands.js";
 import { parseApproverEmails } from "./hq/authorize.js";
 import { auditBase, auditFinish } from "./hq/audit.js";
-import { assertSameOriginPost, isDecisionPath } from "./hq/csrf.js";
+import { assertSameOriginPost, isDecisionPath, isRoutinesRunPath } from "./hq/csrf.js";
 import { accessScopes, resolveServiceMachine } from "./hq/machine-auth.js";
 import { dispatchHq } from "./hq/dispatch.js";
+import { FIRST_WAVE, launchRoutines } from "./hq/routines.js";
 import { runMissionOperation } from "./hq/missions.js";
 import { HQ_AUDIT_GUARDS, HQ_AUDIT_INSERT, HQ_AUDIT_SCHEMA, HQ_AUDIT_SELECT, HQ_INDEX, HQ_INSERT, HQ_MISSION_INDEX, HQ_MISSION_INSERT, HQ_MISSION_SCHEMA, HQ_MISSION_SELECT, HQ_MISSION_UPDATE, HQ_SCHEMA, HQ_SELECT, HQ_UPDATE, hqSelectBindings } from "./hq/sql.js";
 import { COMPANY } from "./policy.js";
@@ -231,6 +232,15 @@ export class CompanyState extends DurableObject {
   hqList(filter = {}) {
     const rows = this.ctx.storage.sql.exec(HQ_SELECT, ...hqSelectBindings(filter)).toArray();
     return rows.map((row) => JSON.parse(row.body));
+  }
+
+  async hqRoutinesLedger() {
+    const ledger = await this.ctx.storage.get("hq-routines");
+    return ledger && Array.isArray(ledger.runs) ? ledger : { runs: [] };
+  }
+
+  async hqRoutinesSave(ledger) {
+    await this.ctx.storage.put("hq-routines", { runs: Array.isArray(ledger?.runs) ? ledger.runs.slice(-200) : [] });
   }
 
   hqGet(id) {
@@ -593,7 +603,7 @@ export default {
       if (url.pathname.startsWith("/api/hq/")) {
         // t148u : approbation et refus depuis le Bureau = POST same-origin uniquement (CSRF).
         // Refus journalisé ; rien n'est lu ni écrit sur la commande.
-        if (isDecisionPath(url.pathname)) {
+        if (isDecisionPath(url.pathname) || isRoutinesRunPath(url.pathname)) {
           try {
             assertSameOriginPost(request, url);
           } catch (error) {
@@ -604,6 +614,29 @@ export default {
             }
             throw error;
           }
+        }
+        if (request.method === "POST" && isRoutinesRunPath(url.pathname)) {
+          if (identity.human !== true || identity.actorId !== "ceo") {
+            return json(403, { error: "Seul le CEO lance les routines." });
+          }
+          const payload = await readJson(request);
+          const taskIds = Array.isArray(payload.taskIds) && payload.taskIds.length ? payload.taskIds.map(String) : [...FIRST_WAVE];
+          const ledger = await company.hqRoutinesLedger();
+          const launched = await launchRoutines({
+            taskIds,
+            force: true,
+            env: { ...env, CENTRE_ORIGIN: url.origin },
+            actorId: "office-klirline",
+            store: hqDurableStore(company),
+            getState: async () => company.read(),
+            allowBwn: false,
+            readLedger: () => ledger,
+            writeLedger: async (next) => {
+              await company.hqRoutinesSave(next);
+              Object.assign(ledger, next);
+            },
+          });
+          return json(200, launched);
         }
         const payload = request.method === "GET" ? {} : await readJson(request);
         // T5 : l'en-tête Idempotency-Key vaut idempotencyKey ; deux valeurs différentes sont refusées.

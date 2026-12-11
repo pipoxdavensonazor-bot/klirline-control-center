@@ -75,6 +75,8 @@ let hqRoster = [];
 let hqCommands = [];
 let hqDivision = sessionStorage.getItem("klirline-hq-division") || "Toutes";
 let hqError = "";
+let hqNotice = "";
+let hqRoutinesBusy = false;
 let hqDraft = "";
 let hqOwner = "";
 let hqPriority = "normale";
@@ -637,12 +639,12 @@ function bureauHtml() {
   const done = visibleCommands.filter((command) => command.status === "done");
   const blocked = visibleCommands.filter((command) => command.status === "blocked" || command.status === "cancelled" || command.status === "failed");
   const waiting = !hqRoster.length && !hqError ? `<article class="card"><p class="muted">Chargement du bureau.</p></article>` : "";
-  return `<div class="banner">Bureau réel. Une commande est enregistrée ici. Une session Access peut mettre le statut à jour sur la carte. Le menu de démonstration ne donne aucun droit sur ces routes. Le rapport du jour reste la démonstration des 34 postes. Ce Worker n'envoie rien vers les agents.</div>
-  <article class="card"><h3>Modes d'exécution</h3><p><strong>Préparation manuelle.</strong> Une personne dépose un texte. Aucun programme ne le produit.</p><p><strong>Exécution déterministe.</strong> Un script lit une procédure épinglée et écrit un livrable. Ce n'est pas un agent qui utilise un modèle.</p><p><strong>Exécution par modèle.</strong> Bloquée. Le plafond est 0 $. Un script réussi ne rend pas un modèle actif.</p></article>
-  <article class="card"><h3>Nouvelle commande</h3><textarea id="hq-text" placeholder="Exemple : rédiger l'article Black Wall News">${escapeHtml(hqDraft)}</textarea>
+  return `<div class="banner">Bureau réel. Enregistrer une commande la met en attente : ce n'est pas encore un résultat. Le résultat apparaît dans Fait seulement après une routine auto ou une clôture avec preuve. Ce Worker n'envoie rien vers un modèle. Publication, envoi et paiement restent à la signature du CEO.</div>
+  <article class="card"><h3>Modes d'exécution</h3><p><strong>Préparation manuelle.</strong> Une personne dépose un texte. Aucun programme ne le produit.</p><p><strong>Routines auto (CEO).</strong> Première vague : santé des sites, contrôle, plans, LCAP, pipeline. Preuve écrite sur chaque carte Fait. Brouillon BWN : pas sur le Worker (extracteur local).</p><p><strong>Exécution par modèle.</strong> Bloquée. Le plafond est 0 $.</p></article>
+  <article class="card"><h3>Nouvelle commande</h3><p class="muted">Après enregistrement : colonne En cours, sans résultat. Pour des preuves automatiques, utilisez le bouton des routines.</p><textarea id="hq-text" placeholder="Exemple : rédiger l'article Black Wall News">${escapeHtml(hqDraft)}</textarea>
   <div class="hq-compose"><label>Agent<select id="hq-owner">${owners}</select></label><label>Priorité<select id="hq-priority"><option value="basse" ${hqPriority === "basse" ? "selected" : ""}>Basse</option><option value="normale" ${hqPriority === "normale" ? "selected" : ""}>Normale</option><option value="haute" ${hqPriority === "haute" ? "selected" : ""}>Haute</option></select></label></div>
-  <div class="actions"><button id="hq-send">Enregistrer la commande</button><button class="ghost" id="hq-refresh">Actualiser</button></div>
-  ${hqError ? `<p class="error">${escapeHtml(hqError)}</p>` : ""}</article>
+  <div class="actions"><button id="hq-send">Enregistrer la commande</button><button id="hq-routines" class="ghost" ${hqRoutinesBusy ? "disabled" : ""}>Lancer les routines auto</button><button class="ghost" id="hq-refresh">Actualiser</button></div>
+  ${hqError ? `<p class="error">${escapeHtml(hqError)}</p>` : ""}${hqNotice ? `<p class="muted">${escapeHtml(hqNotice)}</p>` : ""}</article>
   <div class="filters" role="tablist">${divisions}</div>
   <div class="hq-lanes">
     ${lane("En cours", open, "Aucune commande en cours.")}
@@ -801,6 +803,9 @@ function bind() {
     hqOwner = ownerSlug;
     hqPriority = priority;
     postHq({ text, priority, ...(ownerSlug ? { ownerSlug } : {}) });
+  });
+  document.querySelector("#hq-routines")?.addEventListener("click", () => {
+    if (!hqRoutinesBusy) runHqRoutines();
   });
   document.querySelector("#hq-refresh")?.addEventListener("click", () => refreshHq({ force: true }));
   document.querySelectorAll("[data-hq-field]").forEach((field) => field.addEventListener("input", (event) => {
@@ -996,6 +1001,7 @@ async function patchHq(id, payload) {
 
 async function postHq(payload) {
   hqError = "";
+  hqNotice = "";
   try {
     const response = await fetch("/api/hq/command", {
       method: "POST",
@@ -1010,11 +1016,44 @@ async function postHq(payload) {
     }
     hqDraft = "";
     hqCommands = [body.command, ...hqCommands.filter((command) => command.id !== body.command.id)];
+    hqNotice = "Commande enregistrée en attente. Aucun résultat tant qu'une routine ou une clôture avec preuve ne la termine.";
     render();
     refreshHq({ force: true });
   } catch (reason) {
     hqError = reason.message || "La commande n'a pas été enregistrée.";
     render();
+  }
+}
+
+async function runHqRoutines() {
+  hqError = "";
+  hqNotice = "Lancement des routines auto…";
+  hqRoutinesBusy = true;
+  render({ keepScroll: true });
+  try {
+    const response = await fetch("/api/hq/routines/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      hqError = body.error || "Les routines n'ont pas démarré.";
+      hqNotice = "";
+      hqRoutinesBusy = false;
+      render({ keepScroll: true });
+      return;
+    }
+    const done = (body.results || []).filter((item) => item.status === "done" || item.duplicate).length;
+    hqNotice = `${done}/${body.count || 0} routine(s) avec preuve. Regardez la colonne Fait.`;
+    hqRoutinesBusy = false;
+    render({ keepScroll: true });
+    refreshHq({ force: true });
+  } catch (reason) {
+    hqError = reason.message || "Les routines n'ont pas démarré.";
+    hqNotice = "";
+    hqRoutinesBusy = false;
+    render({ keepScroll: true });
   }
 }
 
